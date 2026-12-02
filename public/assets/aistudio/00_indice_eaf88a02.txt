@@ -1,0 +1,152 @@
+PROJETO GRIMORIO (Android/Kotlin) - ÍNDICE
+O código está dividido em 10 partes (parte_01..parte_10). Cada arquivo começa com '===== FILE: caminho =====' e termina com '===== END FILE =====' .
+
+MAPA DAS PARTES:
+
+parte_01.txt:
+  - .aistudio/artifacts/brain/5e0e41b0-81e7-45c5-a44e-c32539610b8f/implementation_plan.md
+  - .env.example
+  - .github/workflows/build.yml
+  - .gitignore
+  - README.md
+  - app/.gitignore
+  - app/build.gradle.kts
+  - app/proguard-rules.pro
+  - app/schemas/com.example.data.db.GrimorioDatabase/1.json
+
+parte_02.txt:
+  - app/src/androidTest/java/com/example/ExampleInstrumentedTest.kt
+  - app/src/main/AndroidManifest.xml
+  - app/src/main/java/com/example/GrimorioApplication.kt
+  - app/src/main/java/com/example/MainActivity.kt
+  - app/src/main/java/com/example/data/backup/CampaignBackupManager.kt
+  - app/src/main/java/com/example/data/db/Fts5SchemaInitializer.kt
+  - app/src/main/java/com/example/data/db/GrimorioDatabase.kt
+  - app/src/main/java/com/example/data/db/Migrations.kt
+  - app/src/main/java/com/example/data/db/dao/CampaignDao.kt
+  - app/src/main/java/com/example/data/db/dao/CharacterDao.kt
+  - app/src/main/java/com/example/data/db/dao/ProviderDao.kt
+  - app/src/main/java/com/example/data/db/dao/WorldDao.kt
+  - app/src/main/java/com/example/data/db/entities/CampaignEntities.kt
+  - app/src/main/java/com/example/data/db/entities/CharacterEntities.kt
+  - app/src/main/java/com/example/data/db/entities/ProviderEntities.kt
+  - app/src/main/java/com/example/data/db/entities/WorldEntities.kt
+  - app/src/main/java/com/example/data/prefs/AppPreferencesDataStore.kt
+  - app/src/main/java/com/example/data/repository/CampaignRepository.kt
+  - app/src/main/java/com/example/data/repository/ProviderKeyRepository.kt
+  - app/src/main/java/com/example/data/security/SecretVault.kt
+
+parte_03.txt:
+  - app/src/main/java/com/example/di/AppContainer.kt
+  - app/src/main/java/com/example/domain/context/ContextBuilder.kt
+  - app/src/main/java/com/example/domain/context/TokenEstimator.kt
+  - app/src/main/java/com/example/domain/dice/DiceEngine.kt
+  - app/src/main/java/com/example/domain/facts/FactInvariantChecker.kt
+  - app/src/main/java/com/example/domain/llm/CapabilityMatrix.kt
+  - app/src/main/java/com/example/domain/llm/LlmTransport.kt
+  - app/src/main/java/com/example/domain/llm/ProviderErrorClassifier.kt
+  - app/src/main/java/com/example/domain/llm/ProviderPayloadCodec.kt
+  - app/src/main/java/com/example/domain/llm/ProviderRouter.kt
+
+parte_04.txt:
+  - app/src/main/java/com/example/domain/llm/ProviderTypes.kt
+  - app/src/main/java/com/example/domain/llm/ProviderUrlPolicy.kt
+  - app/src/main/java/com/example/domain/llm/SseStreamParser.kt
+  - app/src/main/java/com/example/domain/orchestrator/CoherenceAuditor.kt
+  - app/src/main/java/com/example/domain/orchestrator/DeltaApplier.kt
+  - app/src/main/java/com/example/domain/orchestrator/IntervalSimulator.kt
+  - app/src/main/java/com/example/domain/orchestrator/MaintenanceCoordinator.kt
+  - app/src/main/java/com/example/domain/orchestrator/SessionZeroManager.kt
+
+parte_05.txt:
+  - app/src/main/java/com/example/domain/orchestrator/TurnOrchestrator.kt
+  - app/src/main/java/com/example/domain/orchestrator/TurnPipelineModels.kt
+  - app/src/main/java/com/example/domain/prompts/MasterSystemPrompt.kt
+  - app/src/main/java/com/example/domain/protocol/ProtocolModels.kt
+  - app/src/main/java/com/example/domain/protocol/ProtocolValidator.kt
+  - app/src/main/java/com/example/domain/protocol/ReasoningStripper.kt
+  - app/src/main/java/com/example/domain/random/RandomTablesAndOracle.kt
+  - app/src/main/java/com/example/domain/rules/DefaultRulesets.kt
+  - app/src/main/java/com/example/domain/rules/RulesEngine.kt
+  - app/src/main/java/com/example/domain/rules/RulesetLoader.kt
+  - app/src/main/java/com/example/domain/rules/RulesetModels.kt
+
+parte_06.txt:
+  - app/src/main/java/com/example/ui/GrimorioApp.kt
+  - app/src/main/java/com/example/ui/GrimorioUiState.kt
+  - app/src/main/java/com/example/ui/GrimorioViewModel.kt
+  - app/src/main/java/com/example/ui/components/CombatTrackerSheet.kt
+
+parte_07.txt:
+  - app/src/main/java/com/example/ui/components/DiceTraySheet.kt
+  - app/src/main/java/com/example/ui/components/GrimorioDecor.kt
+  - app/src/main/java/com/example/ui/components/OracleAndTablesSheet.kt
+  - app/src/main/java/com/example/ui/screens/CampanhasScreen.kt
+  - app/src/main/java/com/example/ui/screens/ConfigScreen.kt
+
+parte_08.txt:
+  - app/src/main/java/com/example/ui/screens/FichaScreen.kt
+  - app/src/main/java/com/example/ui/screens/GuiaScreen.kt
+  - app/src/main/java/com/example/ui/screens/MesaScreen.kt
+
+parte_09.txt:
+  - app/src/main/java/com/example/ui/screens/MundoScreen.kt
+  - app/src/main/java/com/example/ui/screens/SessionZeroWizard.kt
+  - app/src/main/java/com/example/ui/theme/Color.kt
+  - app/src/main/java/com/example/ui/theme/Theme.kt
+  - app/src/main/java/com/example/ui/theme/Type.kt
+  - app/src/main/res/drawable/ic_launcher_background.xml
+  - app/src/main/res/drawable/ic_launcher_foreground.xml
+  - app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+  - app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+  - app/src/main/res/values/colors.xml
+  - app/src/main/res/values/strings.xml
+  - app/src/main/res/values/themes.xml
+  - app/src/main/res/xml/backup_rules.xml
+  - app/src/main/res/xml/data_extraction_rules.xml
+  - app/src/main/res/xml/network_security_config.xml
+  - app/src/test/java/com/example/ExampleRobolectricTest.kt
+  - app/src/test/java/com/example/ExampleUnitTest.kt
+  - app/src/test/java/com/example/data/RoomMigrationAndRepoTest.kt
+  - app/src/test/java/com/example/data/backup/CampaignBackupManagerTest.kt
+  - app/src/test/java/com/example/domain/ContextBuilderAndLongCampaignTest.kt
+  - app/src/test/java/com/example/domain/DiceEngineTest.kt
+  - app/src/test/java/com/example/domain/FactInvariantCheckerTest.kt
+  - app/src/test/java/com/example/domain/ProtocolValidatorTest.kt
+
+parte_10.txt:
+  - app/src/test/java/com/example/domain/ProviderPayloadCodecTest.kt
+  - app/src/test/java/com/example/domain/ProviderRouterFailoverTest.kt
+  - app/src/test/java/com/example/domain/ProviderUrlPolicyTest.kt
+  - app/src/test/java/com/example/domain/RandomTablesAndOracleTest.kt
+  - app/src/test/java/com/example/domain/RulesEngineTest.kt
+  - app/src/test/java/com/example/domain/TurnOrchestratorTest.kt
+  - app/src/test/java/com/example/domain/llm/SseStreamParserAndTransportTest.kt
+  - app/src/test/java/com/example/domain/orchestrator/CoherenceAuditorTest.kt
+  - app/src/test/java/com/example/ui/DiceTrayContentUiTest.kt
+  - app/src/test/java/com/example/ui/GrimorioUiFlowTest.kt
+  - build.gradle.kts
+  - gradle.properties
+  - gradle/libs.versions.toml
+  - gradle/wrapper/gradle-wrapper.properties
+  - settings.gradle.kts
+
+ARQUIVOS BINÁRIOS OMITIDOS (fontes, imagens, ícones):
+  - .aistudio/artifacts/brain/5e0e41b0-81e7-45c5-a44e-c32539610b8f/implementation_plan.md.metadata.json
+  - app/src/main/res/drawable/ic_grimorio_foreground_1796183507762.jpg
+  - app/src/main/res/drawable/img_grimoire_hero.jpg
+  - app/src/main/res/font/cinzel.ttf
+  - app/src/main/res/font/crimson_pro.ttf
+  - app/src/main/res/font/jetbrains_mono.ttf
+  - app/src/main/res/font/plus_jakarta_sans.ttf
+  - app/src/main/res/mipmap-hdpi/ic_launcher.png
+  - app/src/main/res/mipmap-hdpi/ic_launcher_round.png
+  - app/src/main/res/mipmap-mdpi/ic_launcher.png
+  - app/src/main/res/mipmap-mdpi/ic_launcher_round.png
+  - app/src/main/res/mipmap-xhdpi/ic_launcher.png
+  - app/src/main/res/mipmap-xhdpi/ic_launcher_round.png
+  - app/src/main/res/mipmap-xxhdpi/ic_launcher.png
+  - app/src/main/res/mipmap-xxhdpi/ic_launcher_round.png
+  - app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+  - app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png
+  - metadata.json

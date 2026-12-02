@@ -1,0 +1,2099 @@
+[PARTE 9 DE 10 - projeto Grimorio]
+
+===== FILE: app/src/main/java/com/example/ui/screens/MundoScreen.kt =====
+package com.example.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import com.example.data.db.entities.GameEntityRecord
+import com.example.data.db.entities.PlayerNoteEntity
+import com.example.ui.GrimorioUiState
+import com.example.ui.components.GrimorioCard
+import com.example.ui.components.SectionHeader
+import com.example.ui.components.StatusPill
+import com.example.ui.theme.ArcaneEmerald
+import com.example.ui.theme.WarningOchre
+import com.example.ui.theme.WaxCrimson
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun MundoScreen(
+    state: GrimorioUiState,
+    onTogglePinEntity: (GameEntityRecord) -> Unit,
+    onSaveNote: (existing: PlayerNoteEntity?, title: String, content: String, isPinned: Boolean) -> Unit,
+    onDeleteNote: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (state.activeCampaign == null) {
+        Box(modifier = modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            Text(
+                text = "Nenhuma campanha ativa. Selecione ou crie uma na aba Campanhas.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        return
+    }
+
+    var subTab by remember { mutableIntStateOf(0) }
+    var entityFilter by remember { mutableStateOf("ALL") }
+    var editingNote by remember { mutableStateOf<PlayerNoteEntity?>(null) }
+    var showNoteDialog by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .widthIn(max = 760.dp),
+    ) {
+        TabRow(selectedTabIndex = subTab) {
+            listOf("Diário", "NPCs & Locais", "Relógios", "Notas").forEachIndexed { idx, label ->
+                Tab(
+                    selected = subTab == idx,
+                    onClick = { subTab = idx },
+                    text = { Text(label) },
+                    modifier = Modifier.testTag("mundo_subtab_$idx"),
+                )
+            }
+        }
+
+        when (subTab) {
+            // Diário — Strictly PLAYER_KNOWN facts + summaries (never DM_ONLY)
+            0 -> LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                item {
+                    GrimorioCard(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Filled.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text(
+                                text = "O Diário registra apenas fatos descobertos pelo seu personagem. Segredos ocultos do Mestre permanecem protegidos.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+
+                if (state.summaries.isNotEmpty()) {
+                    item { SectionHeader("Resumos da Crônica", icon = Icons.AutoMirrored.Filled.MenuBook) }
+                    items(state.summaries, key = { it.id }) { sum ->
+                        GrimorioCard {
+                            StatusPill("${sum.tier} • T${sum.fromTurnIndex}..T${sum.toTurnIndex}")
+                            Spacer(Modifier.height(6.dp))
+                            Text(sum.content, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+
+                item { SectionHeader("Fatos Conhecidos", icon = Icons.AutoMirrored.Filled.MenuBook) }
+                if (state.playerKnownFacts.isEmpty()) {
+                    item {
+                        GrimorioCard {
+                            Text(
+                                text = "Ainda não há fatos registrados no diário.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                } else {
+                    items(state.playerKnownFacts, key = { it.id }) { fact ->
+                        GrimorioCard(modifier = Modifier.testTag("fact_item_${fact.id}")) {
+                            Text(
+                                text = "${fact.subject} — ${fact.predicate}",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = fact.objectValue,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "Descoberto no turno ${fact.originTurnIndex}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // NPCs & Locais
+            1 -> Column(modifier = Modifier.fillMaxSize()) {
+                FlowRow(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf("ALL" to "Todos", "NPC" to "NPCs", "LOCATION" to "Locais", "FACTION" to "Facções", "PINNED" to "Fixados")
+                        .forEach { (key, label) ->
+                            FilterChip(
+                                selected = entityFilter == key,
+                                onClick = { entityFilter = key },
+                                label = { Text(label) },
+                            )
+                        }
+                }
+                val filtered = state.entities.filter { ent ->
+                    when (entityFilter) {
+                        "PINNED" -> ent.isPinned
+                        "ALL" -> true
+                        else -> ent.kind.equals(entityFilter, ignoreCase = true)
+                    }
+                }
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (filtered.isEmpty()) {
+                        item {
+                            GrimorioCard {
+                                Text("Nenhuma entidade catalogada neste filtro.")
+                            }
+                        }
+                    } else {
+                        items(filtered, key = { it.id }) { ent ->
+                            val rel = state.relations.firstOrNull { it.npcEntityId == ent.id }
+                            GrimorioCard(highlighted = ent.isPinned) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = ent.name,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = MaterialTheme.colorScheme.secondary,
+                                            )
+                                            StatusPill(ent.kind)
+                                            if (!ent.isAlive) {
+                                                StatusPill("MORTO", contentColor = WaxCrimson)
+                                            }
+                                        }
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            text = ent.cardJson,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        if (rel != null) {
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(
+                                                text = "Atitude: ${rel.attitudeScore} ${if (rel.trustNotes.isNotBlank()) "• ${rel.trustNotes}" else ""}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (rel.attitudeScore >= 0) ArcaneEmerald else WaxCrimson,
+                                            )
+                                        }
+                                    }
+                                    IconButton(onClick = { onTogglePinEntity(ent) }) {
+                                        Icon(
+                                            if (ent.isPinned) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                                            contentDescription = "Fixar entidade no contexto",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Relógios (Clocks)
+            2 -> LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                val visibleClocks = state.clocks.filter { !it.visibility.equals("DM_ONLY", ignoreCase = true) }
+                if (visibleClocks.isEmpty()) {
+                    item {
+                        GrimorioCard {
+                            Text("Nenhum relógio de progresso visível ativo.")
+                        }
+                    }
+                } else {
+                    items(visibleClocks, key = { it.id }) { clock ->
+                        val maxSeg = clock.maxSegments.coerceAtLeast(1)
+                        val progress = (clock.currentSegments.toFloat() / maxSeg.toFloat()).coerceIn(0f, 1f)
+                        GrimorioCard(highlighted = clock.status == "TRIGGERED") {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Filled.Schedule, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(clock.title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.secondary)
+                                    Text(clock.factionOrSource, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                StatusPill(
+                                    text = "${clock.currentSegments}/$maxSeg",
+                                    contentColor = if (clock.status == "TRIGGERED") WaxCrimson else WarningOchre,
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(10.dp),
+                                color = if (clock.status == "TRIGGERED") WaxCrimson else MaterialTheme.colorScheme.primary,
+                                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                strokeCap = StrokeCap.Round,
+                            )
+                            if (clock.description.isNotBlank()) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(clock.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Notas do Jogador
+            3 -> Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Button(
+                    onClick = {
+                        editingNote = null
+                        showNoteDialog = true
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("add_player_note_btn"),
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Nova Anotação do Jogador")
+                }
+
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(state.playerNotes, key = { it.id }) { note ->
+                        GrimorioCard(
+                            highlighted = note.isPinned,
+                            modifier = Modifier.testTag("player_note_${note.id}"),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(note.title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(note.content, style = MaterialTheme.typography.bodyMedium)
+                                }
+                                TextButton(onClick = {
+                                    editingNote = note
+                                    showNoteDialog = true
+                                }) { Text("Editar") }
+                                IconButton(onClick = { onDeleteNote(note.id) }) {
+                                    Icon(Icons.Filled.Delete, contentDescription = "Excluir nota")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showNoteDialog) {
+        PlayerNoteDialog(
+            existing = editingNote,
+            onDismiss = { showNoteDialog = false },
+            onSave = { title, content, pinned ->
+                onSaveNote(editingNote, title, content, pinned)
+                showNoteDialog = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun PlayerNoteDialog(
+    existing: PlayerNoteEntity?,
+    onDismiss: () -> Unit,
+    onSave: (title: String, content: String, pinned: Boolean) -> Unit,
+) {
+    var title by remember { mutableStateOf(existing?.title.orEmpty()) }
+    var content by remember { mutableStateOf(existing?.content.orEmpty()) }
+    var pinned by remember { mutableStateOf(existing?.isPinned ?: false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (existing == null) "Nova Anotação" else "Editar Anotação") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Título") }, singleLine = true)
+                OutlinedTextField(value = content, onValueChange = { content = it }, label = { Text("Conteúdo") }, minLines = 3)
+                FilterChip(selected = pinned, onClick = { pinned = !pinned }, label = { Text("Fixar no topo") })
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSave(title, content, pinned) }) { Text("Salvar") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
+        },
+    )
+}
+
+===== END FILE: app/src/main/java/com/example/ui/screens/MundoScreen.kt =====
+
+
+===== FILE: app/src/main/java/com/example/ui/screens/SessionZeroWizard.kt =====
+package com.example.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import com.example.domain.orchestrator.SessionZeroConfig
+import com.example.domain.rules.RuleModuleFlag
+import com.example.ui.components.GrimorioCard
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun SessionZeroWizard(
+    isBusy: Boolean,
+    onDismiss: () -> Unit,
+    onCreateCampaign: (SessionZeroConfig) -> Unit,
+) {
+    BackHandler { onDismiss() }
+
+    var step by remember { mutableIntStateOf(0) }
+    var title by remember { mutableStateOf("Crônicas da Coroa Cinzenta") }
+    var genreTone by remember { mutableStateOf("Fantasia Sombria") }
+    var premise by remember { mutableStateOf("Uma região fronteiriça onde guildas disputam ruínas antigas sob um inverno eterno.") }
+    var startingLocation by remember { mutableStateOf("Estalagem da Bruma") }
+
+    var lethality by remember { mutableStateOf("STANDARD") }
+    var playStyle by remember { mutableStateOf("BALANCED") }
+    var selectedVeils by remember { mutableStateOf(setOf("Violência gráfica extrema")) }
+    var customVeil by remember { mutableStateOf("") }
+    var aiCompanions by remember { mutableStateOf(false) }
+    var companionName by remember { mutableStateOf("Vesper") }
+
+    var enabledModules by remember {
+        mutableStateOf(setOf(RuleModuleFlag.CLASSIC_D20.id, RuleModuleFlag.WOUNDS.id, RuleModuleFlag.STRESS.id))
+    }
+    var characterName by remember { mutableStateOf("Alden") }
+    var characterArchetype by remember { mutableStateOf("Lâmina Errante") }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Sessão Zero — Passo ${step + 1} de 3") },
+                navigationIcon = {
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar")
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 20.dp, vertical = 12.dp)
+                .widthIn(max = 640.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            when (step) {
+                0 -> {
+                    Text(
+                        text = "1. Mundo & Atmosfera",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        label = { Text("Título da Campanha") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("sz_title_input"),
+                    )
+                    Text("Gênero / Tom", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("Fantasia Sombria", "Alta Fantasia", "Horror Gótico", "Investigação Arcana", "Espada & Feitiçaria").forEach { preset ->
+                            FilterChip(selected = genreTone == preset, onClick = { genreTone = preset }, label = { Text(preset) })
+                        }
+                    }
+                    OutlinedTextField(
+                        value = genreTone,
+                        onValueChange = { genreTone = it },
+                        label = { Text("Tom personalizado") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = premise,
+                        onValueChange = { premise = it },
+                        label = { Text("Premissa do Cenário") },
+                        minLines = 3,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = startingLocation,
+                        onValueChange = { startingLocation = it },
+                        label = { Text("Local Inicial") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                1 -> {
+                    Text(
+                        text = "2. Estilo de Mesa & Segurança",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text("Letalidade", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("LEVE" to "Leve", "STANDARD" to "Padrão", "LETAL" to "Letal").forEach { (id, label) ->
+                            FilterChip(selected = lethality == id, onClick = { lethality = id }, label = { Text(label) })
+                        }
+                    }
+                    Text("Foco da Campanha", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("FOCADO_RP" to "Narrativa/RP", "BALANCED" to "Equilibrado", "TATICO" to "Tático").forEach { (id, label) ->
+                            FilterChip(selected = playStyle == id, onClick = { playStyle = id }, label = { Text(label) })
+                        }
+                    }
+                    Text("Linhas e Véus (Limites de Conteúdo)", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("Violência gráfica extrema", "Horror corporal", "Crueldade com animais", "Tortura").forEach { item ->
+                            FilterChip(
+                                selected = item in selectedVeils,
+                                onClick = {
+                                    selectedVeils = if (item in selectedVeils) selectedVeils - item else selectedVeils + item
+                                },
+                                label = { Text(item) },
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = customVeil,
+                        onValueChange = { customVeil = it },
+                        label = { Text("Outro limite opcional") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    GrimorioCard {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Companheiro IA Autônomo", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    "Adiciona um aliado na ficha que age junto na história.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(checked = aiCompanions, onCheckedChange = { aiCompanions = it })
+                        }
+                        if (aiCompanions) {
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = companionName,
+                                onValueChange = { companionName = it },
+                                label = { Text("Nome do Companheiro") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+
+                2 -> {
+                    Text(
+                        text = "3. Regras d20 & Protagonista",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text("Módulos do Sistema Híbrido d20", style = MaterialTheme.typography.labelLarge)
+                    RuleModuleFlag.entries.forEach { flag ->
+                        val active = flag.id in enabledModules
+                        GrimorioCard(highlighted = active) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(flag.labelPtBr, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.secondary)
+                                    Text(flag.descriptionPtBr, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Switch(
+                                    checked = active,
+                                    enabled = flag != RuleModuleFlag.CLASSIC_D20,
+                                    onCheckedChange = { checked ->
+                                        enabledModules = if (checked) enabledModules + flag.id else enabledModules - flag.id
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = characterName,
+                        onValueChange = { characterName = it },
+                        label = { Text("Nome do Personagem") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("sz_char_name_input"),
+                    )
+                    OutlinedTextField(
+                        value = characterArchetype,
+                        onValueChange = { characterArchetype = it },
+                        label = { Text("Classe / Arquétipo") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (step > 0) {
+                    OutlinedButton(
+                        onClick = { step-- },
+                        modifier = Modifier.weight(1f).height(48.dp),
+                    ) {
+                        Text("Anterior")
+                    }
+                }
+                if (step < 2) {
+                    Button(
+                        onClick = { step++ },
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("sz_next_btn"),
+                    ) {
+                        Text("Próximo")
+                    }
+                } else {
+                    Button(
+                        onClick = {
+                            val veils = (selectedVeils + customVeil.trim()).filter { it.isNotBlank() }
+                            onCreateCampaign(
+                                SessionZeroConfig(
+                                    campaignTitle = title,
+                                    genreTone = genreTone,
+                                    settingPremise = premise,
+                                    lethalityLevel = lethality,
+                                    playStyle = playStyle,
+                                    linesAndVeils = veils,
+                                    aiCompanionsEnabled = aiCompanions,
+                                    enabledRuleModules = enabledModules,
+                                    characterName = characterName,
+                                    characterArchetype = characterArchetype,
+                                    startingLocationName = startingLocation,
+                                    companionName = companionName.takeIf { aiCompanions },
+                                )
+                            )
+                        },
+                        enabled = !isBusy,
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("sz_finish_btn"),
+                    ) {
+                        Icon(Icons.Filled.Check, contentDescription = null)
+                        Text(if (isBusy) " Criando..." else " Iniciar Campanha")
+                    }
+                }
+            }
+        }
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/ui/screens/SessionZeroWizard.kt =====
+
+
+===== FILE: app/src/main/java/com/example/ui/theme/Color.kt =====
+package com.example.ui.theme
+
+import androidx.compose.ui.graphics.Color
+
+// Grimório IA — Grimório Sombrio com Pergaminho e Ouro Envelhecido
+val ObsidianInk = Color(0xFF100E0C)
+val CharcoalParchment = Color(0xFF191512)
+val AgedVellum = Color(0xFF241F1A)
+val WarmSlateVellum = Color(0xFF2F2821)
+val DeepBronzeSurface = Color(0xFF3A3128)
+
+val BurnishedGold = Color(0xFFD4A853)
+val BrightAmberGold = Color(0xFFE9C478)
+val DarkBronzeInk = Color(0xFF1D1608)
+val GoldContainerDark = Color(0xFF473615)
+val GoldContainerText = Color(0xFFF6DFAD)
+
+val ParchmentCream = Color(0xFFE6D7BC)
+val MutedParchment = Color(0xFFB8A990)
+val TarnishedBrass = Color(0xFF6B5B45)
+val BrassDivider = Color(0xFF42372A)
+
+val WaxCrimson = Color(0xFFC95D52)
+val DeepCrimsonContainer = Color(0xFF4F211D)
+val CrimsonText = Color(0xFFFADAD7)
+
+val ArcaneEmerald = Color(0xFF5FA87C)
+val WarningOchre = Color(0xFFD99442)
+
+===== END FILE: app/src/main/java/com/example/ui/theme/Color.kt =====
+
+
+===== FILE: app/src/main/java/com/example/ui/theme/Theme.kt =====
+package com.example.ui.theme
+
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+
+private val GrimorioDarkColorScheme = darkColorScheme(
+    primary = BurnishedGold,
+    onPrimary = DarkBronzeInk,
+    primaryContainer = GoldContainerDark,
+    onPrimaryContainer = GoldContainerText,
+    secondary = ParchmentCream,
+    onSecondary = ObsidianInk,
+    secondaryContainer = DeepBronzeSurface,
+    onSecondaryContainer = ParchmentCream,
+    tertiary = WaxCrimson,
+    onTertiary = Color.White,
+    tertiaryContainer = DeepCrimsonContainer,
+    onTertiaryContainer = CrimsonText,
+    background = ObsidianInk,
+    onBackground = ParchmentCream,
+    surface = CharcoalParchment,
+    onSurface = ParchmentCream,
+    surfaceVariant = AgedVellum,
+    onSurfaceVariant = MutedParchment,
+    surfaceContainerLowest = ObsidianInk,
+    surfaceContainerLow = CharcoalParchment,
+    surfaceContainer = AgedVellum,
+    surfaceContainerHigh = WarmSlateVellum,
+    surfaceContainerHighest = DeepBronzeSurface,
+    outline = TarnishedBrass,
+    outlineVariant = BrassDivider,
+    error = WaxCrimson,
+    onError = Color.White,
+)
+
+private val GrimorioHighContrastColorScheme = GrimorioDarkColorScheme.copy(
+    background = Color(0xFF080706),
+    surface = Color(0xFF120F0C),
+    onBackground = Color(0xFFFBF3E4),
+    onSurface = Color(0xFFFBF3E4),
+    onSurfaceVariant = Color(0xFFDCCCB0),
+    outline = BurnishedGold,
+)
+
+val GrimorioShapes = Shapes(
+    extraSmall = RoundedCornerShape(4.dp),
+    small = RoundedCornerShape(8.dp),
+    medium = RoundedCornerShape(12.dp),
+    large = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(24.dp),
+)
+
+@Composable
+fun GrimorioTheme(
+    highContrast: Boolean = false,
+    fontScaleMultiplier: Float = 1.0f,
+    content: @Composable () -> Unit,
+) {
+    val colorScheme = if (highContrast) GrimorioHighContrastColorScheme else GrimorioDarkColorScheme
+    val typography = buildGrimorioTypography(fontScaleMultiplier)
+
+    MaterialTheme(
+        colorScheme = colorScheme,
+        typography = typography,
+        shapes = GrimorioShapes,
+        content = content,
+    )
+}
+
+===== END FILE: app/src/main/java/com/example/ui/theme/Theme.kt =====
+
+
+===== FILE: app/src/main/java/com/example/ui/theme/Type.kt =====
+package com.example.ui.theme
+
+import androidx.compose.material3.Typography
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import com.example.R
+
+val CinzelFontFamily = FontFamily(
+    Font(R.font.cinzel, FontWeight.Normal),
+    Font(R.font.cinzel, FontWeight.SemiBold),
+    Font(R.font.cinzel, FontWeight.Bold),
+)
+
+val CrimsonProFontFamily = FontFamily(
+    Font(R.font.crimson_pro, FontWeight.Normal),
+    Font(R.font.crimson_pro, FontWeight.Medium),
+    Font(R.font.crimson_pro, FontWeight.SemiBold),
+)
+
+val PlusJakartaSansFontFamily = FontFamily(
+    Font(R.font.plus_jakarta_sans, FontWeight.Normal),
+    Font(R.font.plus_jakarta_sans, FontWeight.Medium),
+    Font(R.font.plus_jakarta_sans, FontWeight.SemiBold),
+    Font(R.font.plus_jakarta_sans, FontWeight.Bold),
+)
+
+val JetBrainsMonoFontFamily = FontFamily(
+    Font(R.font.jetbrains_mono, FontWeight.Normal),
+    Font(R.font.jetbrains_mono, FontWeight.Medium),
+    Font(R.font.jetbrains_mono, FontWeight.Bold),
+)
+
+fun buildGrimorioTypography(fontScaleMultiplier: Float = 1.0f): Typography {
+    fun s(base: Float) = (base * fontScaleMultiplier).sp
+
+    return Typography(
+        displaySmall = TextStyle(
+            fontFamily = CinzelFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = s(28f),
+            lineHeight = s(34f),
+            letterSpacing = 0.5.sp,
+        ),
+        headlineMedium = TextStyle(
+            fontFamily = CinzelFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = s(22f),
+            lineHeight = s(28f),
+            letterSpacing = 0.3.sp,
+        ),
+        headlineSmall = TextStyle(
+            fontFamily = CinzelFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = s(18f),
+            lineHeight = s(24f),
+            letterSpacing = 0.2.sp,
+        ),
+        titleLarge = TextStyle(
+            fontFamily = PlusJakartaSansFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = s(18f),
+            lineHeight = s(24f),
+        ),
+        titleMedium = TextStyle(
+            fontFamily = PlusJakartaSansFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = s(15f),
+            lineHeight = s(21f),
+        ),
+        bodyLarge = TextStyle(
+            fontFamily = CrimsonProFontFamily,
+            fontWeight = FontWeight.Normal,
+            fontSize = s(18f),
+            lineHeight = s(27f),
+            letterSpacing = 0.15.sp,
+        ),
+        bodyMedium = TextStyle(
+            fontFamily = PlusJakartaSansFontFamily,
+            fontWeight = FontWeight.Normal,
+            fontSize = s(14f),
+            lineHeight = s(20f),
+        ),
+        bodySmall = TextStyle(
+            fontFamily = PlusJakartaSansFontFamily,
+            fontWeight = FontWeight.Normal,
+            fontSize = s(12f),
+            lineHeight = s(16f),
+        ),
+        labelLarge = TextStyle(
+            fontFamily = PlusJakartaSansFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = s(14f),
+            lineHeight = s(20f),
+        ),
+        labelMedium = TextStyle(
+            fontFamily = JetBrainsMonoFontFamily,
+            fontWeight = FontWeight.Medium,
+            fontSize = s(12f),
+            lineHeight = s(16f),
+        ),
+        labelSmall = TextStyle(
+            fontFamily = JetBrainsMonoFontFamily,
+            fontWeight = FontWeight.Normal,
+            fontSize = s(11f),
+            lineHeight = s(14f),
+        ),
+    )
+}
+
+val Typography = buildGrimorioTypography()
+
+===== END FILE: app/src/main/java/com/example/ui/theme/Type.kt =====
+
+
+===== FILE: app/src/main/res/drawable/ic_launcher_background.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#16120E" />
+</shape>
+
+===== END FILE: app/src/main/res/drawable/ic_launcher_background.xml =====
+
+
+===== FILE: app/src/main/res/drawable/ic_launcher_foreground.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:width="66dp"
+        android:height="66dp"
+        android:drawable="@drawable/ic_grimorio_foreground_1796183507762"
+        android:gravity="center" />
+</layer-list>
+
+===== END FILE: app/src/main/res/drawable/ic_launcher_foreground.xml =====
+
+
+===== FILE: app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/ic_launcher_background" />
+    <foreground android:drawable="@drawable/ic_launcher_foreground" />
+    <monochrome android:drawable="@drawable/ic_launcher_foreground" />
+</adaptive-icon>
+
+===== END FILE: app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml =====
+
+
+===== FILE: app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/ic_launcher_background" />
+    <foreground android:drawable="@drawable/ic_launcher_foreground" />
+    <monochrome android:drawable="@drawable/ic_launcher_foreground" />
+</adaptive-icon>
+
+===== END FILE: app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml =====
+
+
+===== FILE: app/src/main/res/values/colors.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="grimorio_obsidian">#100E0C</color>
+    <color name="grimorio_gold">#D4A853</color>
+    <color name="grimorio_parchment">#E6D7BC</color>
+</resources>
+
+===== END FILE: app/src/main/res/values/colors.xml =====
+
+
+===== FILE: app/src/main/res/values/strings.xml =====
+<resources>
+    <string name="app_name">Grimório IA</string>
+    <string name="phase_zero_title">Grimório IA</string>
+    <string name="phase_zero_subtitle">RPG Solo Autônomo</string>
+
+    <string name="nav_mesa">Mesa</string>
+    <string name="nav_ficha">Ficha</string>
+    <string name="nav_mundo">Mundo</string>
+    <string name="nav_campanhas">Campanhas</string>
+    <string name="nav_config">Config</string>
+
+    <string name="hero_banner_desc">Ilustração de grimório aberto à luz de velas com dado d20 e selo de cera</string>
+    <string name="action_placeholder">O que você faz?</string>
+    <string name="send_action_desc">Enviar ação ao Mestre</string>
+    <string name="open_dice_tray_desc">Abrir bandeja de dados</string>
+    <string name="open_oracle_desc">Abrir oráculo e tabelas</string>
+    <string name="open_combat_desc">Abrir rastreador de combate</string>
+    <string name="open_interval_desc">Simular intervalo de tempo</string>
+    <string name="new_campaign_cta">Nova Campanha (Sessão Zero)</string>
+    <string name="quick_demo_cta">Início Rápido (Masmorra das Brumas)</string>
+    <string name="continue_campaign_cta">Continuar</string>
+    <string name="import_ruleset_cta">Importar Regras (.json)</string>
+</resources>
+
+===== END FILE: app/src/main/res/values/strings.xml =====
+
+
+===== FILE: app/src/main/res/values/themes.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.GrimorioIA" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/grimorio_obsidian</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>
+
+===== END FILE: app/src/main/res/values/themes.xml =====
+
+
+===== FILE: app/src/main/res/xml/backup_rules.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="sharedpref" path="." />
+    <exclude domain="file" path="datastore/grimorio_vault.preferences_pb" />
+    <exclude domain="database" path="grimorio.db" />
+</full-backup-content>
+
+===== END FILE: app/src/main/res/xml/backup_rules.xml =====
+
+
+===== FILE: app/src/main/res/xml/data_extraction_rules.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="file" path="datastore/grimorio_vault.preferences_pb" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="file" path="datastore/grimorio_vault.preferences_pb" />
+    </device-transfer>
+</data-extraction-rules>
+
+===== END FILE: app/src/main/res/xml/data_extraction_rules.xml =====
+
+
+===== FILE: app/src/main/res/xml/network_security_config.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+        Remote endpoints are strictly required to use HTTPS; enforced at runtime by
+        ProviderUrlPolicy and an OkHttp interceptor before any connection is opened.
+        Cleartext is permitted at the manifest layer only so explicitly opted-in
+        LAN/loopback endpoints (e.g., local Ollama on 192.168.x.x / 10.x.x.x / localhost)
+        can connect after explicit user confirmation.
+    -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
+
+===== END FILE: app/src/main/res/xml/network_security_config.xml =====
+
+
+===== FILE: app/src/test/java/com/example/ExampleRobolectricTest.kt =====
+package com.example
+
+import android.content.Context
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.sqlite.db.SimpleSQLiteQuery
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.db.Fts5SchemaInitializer
+import com.example.data.db.FtsEngine
+import com.example.data.db.GrimorioDatabase
+import com.example.data.db.entities.CampaignEntity
+import com.example.data.db.entities.GameEntityRecord
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class ExampleRobolectricTest {
+
+    @Test
+    fun `read app name from context`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val appName = context.getString(R.string.app_name)
+        assertEquals("Grimório IA", appName)
+    }
+
+    @Test
+    fun `database initializes schema and fts triggers`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        lateinit var ftsEngine: FtsEngine
+        val db = Room.inMemoryDatabaseBuilder(context, GrimorioDatabase::class.java)
+            .allowMainThreadQueries()
+            .addCallback(object : RoomDatabase.Callback() {
+                override fun onCreate(db: SupportSQLiteDatabase) {
+                    super.onCreate(db)
+                    val status = Fts5SchemaInitializer.ensureFtsTablesAndTriggers(db)
+                    ftsEngine = status.engine
+                }
+            })
+            .build()
+
+        try {
+            val now = 1700000000000L
+            db.campaignDao().upsertCampaign(
+                CampaignEntity(
+                    id = "camp-1",
+                    title = "Sombras de Valéria",
+                    genreTone = "Fantasia Sombria",
+                    settingDescription = "Reino em ruínas",
+                    campaignBible = "Bíblia inicial",
+                    styleGuide = "Segunda pessoa, presente",
+                    lethalityLevel = "STANDARD",
+                    playStyle = "BALANCED",
+                    linesAndVeilsJson = "[]",
+                    aiCompanionsEnabled = false,
+                    rulesetPackId = "hybrid_d20_ptbr",
+                    enabledRuleModulesJson = "[\"classic_d20\",\"wounds\",\"stress\"]",
+                    currentLocationId = "loc-1",
+                    currentLocationName = "Taverna do Corvo",
+                    worldTimeMinutes = 480L,
+                    lastProviderId = null,
+                    lastModelId = null,
+                    sessionZeroCompleted = true,
+                    createdAtEpochMs = now,
+                    updatedAtEpochMs = now,
+                )
+            )
+            db.worldDao().upsertEntity(
+                GameEntityRecord(
+                    id = "ent-1",
+                    campaignId = "camp-1",
+                    kind = "NPC",
+                    name = "Capitão Corvo",
+                    aliasesJson = "[\"O Caolho\"]",
+                    tagsJson = "[\"guarda\",\"dragão\"]",
+                    cardJson = "{\"segredo\":\"Contrabandeia relíquias\"}",
+                    isAlive = true,
+                    isPinned = true,
+                    importance = 8,
+                    lastSeenTurnIndex = 1,
+                    updatedAtEpochMs = now,
+                )
+            )
+
+            assertNotEquals(FtsEngine.NONE, ftsEngine)
+
+            val querySql = if (ftsEngine == FtsEngine.FTS5) {
+                "SELECT record_id AS recordId, bm25(entity_fts) AS rankScore FROM entity_fts WHERE entity_fts MATCH ?"
+            } else {
+                "SELECT record_id AS recordId, 1.0 AS rankScore FROM entity_fts WHERE entity_fts MATCH ?"
+            }
+            val hits = db.worldDao().queryFtsHits(
+                SimpleSQLiteQuery(querySql, arrayOf("dragao"))
+            )
+            assertEquals(1, hits.size)
+            assertEquals("ent-1", hits.first().recordId)
+        } finally {
+            db.close()
+        }
+    }
+}
+
+===== END FILE: app/src/test/java/com/example/ExampleRobolectricTest.kt =====
+
+
+===== FILE: app/src/test/java/com/example/ExampleUnitTest.kt =====
+package com.example
+
+import org.junit.Assert.*
+import org.junit.Test
+
+/**
+ * Example local unit test, which will execute on the development machine (host).
+ *
+ * See [testing documentation](http://d.android.com/tools/testing).
+ */
+class ExampleUnitTest {
+  @Test
+  fun addition_isCorrect() {
+    assertEquals(4, 2 + 2)
+  }
+}
+
+===== END FILE: app/src/test/java/com/example/ExampleUnitTest.kt =====
+
+
+===== FILE: app/src/test/java/com/example/data/RoomMigrationAndRepoTest.kt =====
+package com.example.data
+
+import android.content.Context
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.db.Fts5SchemaInitializer
+import com.example.data.db.GrimorioDatabase
+import com.example.data.db.entities.CampaignEntity
+import com.example.data.db.entities.EventEntity
+import com.example.data.db.entities.TurnEntity
+import com.example.data.repository.CampaignRepository
+import com.example.data.repository.CommittedTurnBundle
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class RoomMigrationAndRepoTest {
+
+    @Test
+    fun `atomic turn commit and soft rewind preserve append only events`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, GrimorioDatabase::class.java)
+            .allowMainThreadQueries()
+            .addCallback(object : RoomDatabase.Callback() {
+                override fun onCreate(db: SupportSQLiteDatabase) {
+                    super.onCreate(db)
+                    Fts5SchemaInitializer.ensureFtsTablesAndTriggers(db)
+                }
+            })
+            .build()
+
+        try {
+            val repo = CampaignRepository(db)
+            repo.ensureBuiltInRulesetSeeded()
+            assertNotNull(db.characterDao().getRulesetPack("hybrid_d20_ptbr"))
+
+            val now = 1700000000000L
+            val campaign = CampaignEntity(
+                id = "c-1",
+                title = "Crônica",
+                genreTone = "Sombrio",
+                settingDescription = "Vale",
+                campaignBible = "Bíblia",
+                styleGuide = "Direto",
+                lethalityLevel = "STANDARD",
+                playStyle = "BALANCED",
+                linesAndVeilsJson = "[]",
+                aiCompanionsEnabled = false,
+                rulesetPackId = "hybrid_d20_ptbr",
+                enabledRuleModulesJson = "[\"classic_d20\",\"wounds\",\"stress\"]",
+                currentLocationId = "l-1",
+                currentLocationName = "Portão",
+                worldTimeMinutes = 480L,
+                lastProviderId = null,
+                lastModelId = null,
+                sessionZeroCompleted = true,
+                createdAtEpochMs = now,
+                updatedAtEpochMs = now,
+            )
+            db.campaignDao().upsertCampaign(campaign)
+            val session = repo.createInitialSession("c-1", 1, "Sessão 1")
+
+            for (i in 1..2) {
+                repo.commitTurnAtomically(
+                    CommittedTurnBundle(
+                        campaignUpdated = campaign.copy(worldTimeMinutes = 480L + i * 10L),
+                        turn = TurnEntity(
+                            id = "t-$i",
+                            campaignId = "c-1",
+                            sessionId = session.id,
+                            turnIndex = i,
+                            playerAction = "Ação $i",
+                            narration = "Narração $i",
+                            structuredJson = "{}",
+                            suggestionsJson = "[]",
+                            providerId = "fake",
+                            modelId = "fake-model",
+                            inputTokens = 500,
+                            outputTokens = 120,
+                            cachedTokens = 100,
+                            latencyMs = 200,
+                            createdAtEpochMs = now + i,
+                        ),
+                        events = listOf(
+                            EventEntity(
+                                id = "ev-$i",
+                                campaignId = "c-1",
+                                sessionId = session.id,
+                                turnId = "t-$i",
+                                turnIndex = i,
+                                eventType = "TIME_ADVANCE",
+                                payloadJson = "{\"minutes\":10}",
+                                searchableText = "Avanço de tempo turno $i",
+                                importance = 3,
+                                createdAtEpochMs = now + i,
+                            )
+                        ),
+                        updatedPlayerCharacter = null,
+                    )
+                )
+            }
+
+            assertEquals(2, repo.observeActiveTurns("c-1").first().size)
+            repo.rewindToTurn("c-1", 1)
+            val activeAfterRewind = repo.observeActiveTurns("c-1").first()
+            assertEquals(1, activeAfterRewind.size)
+            assertEquals(1, activeAfterRewind.first().turnIndex)
+
+            val allEvents = db.campaignDao().getEventsUpToTurn("c-1", 2)
+            assertEquals(3, allEvents.size) // ev-1, ev-2, and TURN_REWOUND event preserved
+        } finally {
+            db.close()
+        }
+    }
+}
+
+===== END FILE: app/src/test/java/com/example/data/RoomMigrationAndRepoTest.kt =====
+
+
+===== FILE: app/src/test/java/com/example/data/backup/CampaignBackupManagerTest.kt =====
+package com.example.data.backup
+
+import android.content.Context
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.db.Fts5SchemaInitializer
+import com.example.data.db.GrimorioDatabase
+import com.example.data.db.entities.ClockEntity
+import com.example.data.db.entities.FactEntity
+import com.example.data.db.entities.GameEntityRecord
+import com.example.data.db.entities.InventoryItemEntity
+import com.example.data.db.entities.PlayerNoteEntity
+import com.example.data.db.entities.RelationEntity
+import com.example.data.db.entities.RollLogEntity
+import com.example.data.db.entities.TurnEntity
+import com.example.data.repository.CampaignRepository
+import com.example.domain.llm.LlmTransport
+import com.example.domain.llm.ProviderKeyStore
+import com.example.domain.llm.ProviderRouter
+import com.example.domain.llm.ProviderType
+import com.example.domain.llm.RoutableProviderKey
+import com.example.domain.llm.RouterCallLogEntry
+import com.example.domain.llm.TaskRole
+import com.example.domain.llm.TransportResponse
+import com.example.domain.orchestrator.SessionZeroConfig
+import com.example.domain.orchestrator.SessionZeroManager
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+import java.util.UUID
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class CampaignBackupManagerTest {
+
+    private lateinit var context: Context
+    private lateinit var db: GrimorioDatabase
+    private lateinit var repo: CampaignRepository
+    private lateinit var manager: CampaignBackupManager
+    private val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+
+    private class NoKeyStore : ProviderKeyStore {
+        override suspend fun listKeysForTask(taskRole: TaskRole): List<RoutableProviderKey> = emptyList()
+        override suspend fun markCooldown(keyId: String, cooldownUntilEpochMs: Long, consecutiveFailures: Int) = Unit
+        override suspend fun disableKey(keyId: String, reasonPtBr: String) = Unit
+        override suspend fun resetHealth(keyId: String) = Unit
+        override suspend fun recordCallLog(entry: RouterCallLogEntry) = Unit
+    }
+
+    private class UnusedTransport : LlmTransport {
+        override suspend fun postJson(request: com.example.domain.llm.HttpPreparedRequest, allowLocalHttp: Boolean): TransportResponse {
+            error("Not used")
+        }
+    }
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        File(context.filesDir, "backups").deleteRecursively()
+        db = Room.inMemoryDatabaseBuilder(context, GrimorioDatabase::class.java)
+            .allowMainThreadQueries()
+            .addCallback(object : RoomDatabase.Callback() {
+                override fun onCreate(db: SupportSQLiteDatabase) {
+                    super.onCreate(db)
+                    Fts5SchemaInitializer.ensureFtsTablesAndTriggers(db)
+                }
+            })
+            .build()
+        repo = CampaignRepository(db, moshi)
+        manager = CampaignBackupManager(context, db, moshi)
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
+    }
+
+    private suspend fun seedSampleCampaign(): String {
+        val router = ProviderRouter(NoKeyStore(), UnusedTransport())
+        val sz = SessionZeroManager(db, repo, router, moshi)
+        val cid = sz.createCampaignFromSessionZero(
+            SessionZeroConfig(
+                campaignTitle = "Ecos de Pedra",
+                genreTone = "Sombrio",
+                settingPremise = "Cidades submersas e guildas rivais.",
+                characterName = "Lyra",
+                characterArchetype = "Barda",
+                startingLocationName = "Cais Cinzento",
+            )
+        )
+        val now = System.currentTimeMillis()
+        val session = db.campaignDao().getActiveSession(cid)!!
+        val player = db.characterDao().getPlayerCharacter(cid)!!
+
+        db.campaignDao().insertTurn(
+            TurnEntity(
+                id = UUID.randomUUID().toString(),
+                campaignId = cid,
+                sessionId = session.id,
+                turnIndex = 2,
+                playerAction = "Investigo o farol abandonado",
+                narration = "A lanterna ilumina runas frescas no batente.",
+                structuredJson = "{}",
+                suggestionsJson = "[\"Subir a escada\"]",
+                providerId = "OPENAI_COMPATIBLE",
+                modelId = "gpt-4o-mini",
+                inputTokens = 200,
+                outputTokens = 80,
+                cachedTokens = 0,
+                latencyMs = 450,
+                createdAtEpochMs = now,
+            )
+        )
+        db.characterDao().upsertInventoryItem(
+            InventoryItemEntity(
+                id = UUID.randomUUID().toString(),
+                campaignId = cid,
+                ownerCharacterId = player.id,
+                name = "Chave de Latão",
+                description = "Abre o arquivo do cais",
+                quantity = 1,
+                unitWeight = 0.2,
+                isEquipped = false,
+                tagsJson = "[]",
+                updatedAtEpochMs = now,
+            )
+        )
+        db.characterDao().insertRollLogs(
+            listOf(
+                RollLogEntity(
+                    id = UUID.randomUUID().toString(),
+                    campaignId = cid,
+                    turnId = null,
+                    turnIndex = 2,
+                    requestId = "r1",
+                    kind = "CHECK",
+                    expression = "1d20+3",
+                    individualRollsJson = "[20]",
+                    modifier = 3,
+                    total = 23,
+                    dc = 15,
+                    success = true,
+                    advantageMode = "NORMAL",
+                    reason = "Percepção",
+                    createdAtEpochMs = now,
+                )
+            )
+        )
+        val npcId = UUID.randomUUID().toString()
+        db.worldDao().upsertEntity(
+            GameEntityRecord(
+                id = npcId,
+                campaignId = cid,
+                kind = "NPC",
+                name = "Capitão Vane",
+                aliasesJson = "[]",
+                tagsJson = "[]",
+                cardJson = "Contrabandista taciturno",
+                isAlive = true,
+                isPinned = true,
+                importance = 7,
+                lastSeenTurnIndex = 2,
+                updatedAtEpochMs = now,
+            )
+        )
+        db.worldDao().upsertRelation(
+            RelationEntity(
+                id = UUID.randomUUID().toString(),
+                campaignId = cid,
+                npcEntityId = npcId,
+                npcName = "Capitão Vane",
+                attitudeScore = 2,
+                trustNotes = "Respeita acordos cumpridos",
+                lastUpdatedTurnIndex = 2,
+            )
+        )
+        db.worldDao().upsertFacts(
+            listOf(
+                FactEntity(
+                    id = UUID.randomUUID().toString(),
+                    campaignId = cid,
+                    subject = "Farol",
+                    predicate = "sinal",
+                    objectValue = "pisca em código secreto à meia-noite",
+                    importance = 7,
+                    visibility = "PLAYER_KNOWN",
+                    knownByJson = "[\"PLAYER\"]",
+                    originTurnIndex = 2,
+                    createdAtEpochMs = now,
+                ),
+                FactEntity(
+                    id = UUID.randomUUID().toString(),
+                    campaignId = cid,
+                    subject = "Capitão Vane",
+                    predicate = "segredo",
+                    objectValue = "SEGREDO_MESTRE_ASSASSINO_OCULTO",
+                    importance = 9,
+                    visibility = "DM_ONLY",
+                    knownByJson = "[\"DM\"]",
+                    originTurnIndex = 2,
+                    createdAtEpochMs = now,
+                ),
+            )
+        )
+        db.worldDao().upsertClock(
+            ClockEntity(
+                id = UUID.randomUUID().toString(),
+                campaignId = cid,
+                title = "Cerco do Porto",
+                description = "Bloqueio naval no porto",
+                factionOrSource = "Marinha",
+                currentSegments = 2,
+                maxSegments = 6,
+                visibility = "PUBLIC",
+                status = "ACTIVE",
+                updatedAtEpochMs = now,
+            )
+        )
+        db.worldDao().upsertClock(
+            ClockEntity(
+                id = UUID.randomUUID().toString(),
+                campaignId = cid,
+                title = "RELOGIO_OCULTO_DO_MESTRE",
+                description = "Ritual secreto do culto",
+                factionOrSource = "Culto",
+                currentSegments = 3,
+                maxSegments = 4,
+                visibility = "DM_ONLY",
+                status = "ACTIVE",
+                updatedAtEpochMs = now,
+            )
+        )
+        db.worldDao().upsertPlayerNote(
+            PlayerNoteEntity(
+                id = UUID.randomUUID().toString(),
+                campaignId = cid,
+                title = "Pista do Cais",
+                content = "Perguntar ao estalajadeiro sobre o sino",
+                isPinned = true,
+                updatedAtEpochMs = now,
+            )
+        )
+        return cid
+    }
+
+    @Test
+    fun `json export and import preserves full campaign state with safe cloning`() = runBlocking {
+        val originalId = seedSampleCampaign()
+
+        val exportedJson = manager.exportCampaignJson(originalId).getOrThrow()
+        assertTrue(exportedJson.contains("Ecos de Pedra"))
+        assertTrue(exportedJson.contains("SEGREDO_MESTRE_ASSASSINO_OCULTO"))
+
+        // Re-importing when original still exists safely clones under a new campaignId
+        val imported = manager.importCampaignJson(exportedJson).getOrThrow()
+        assertTrue(imported.clonedWithNewId)
+        assertTrue(imported.campaignId != originalId)
+        assertEquals(2, imported.turnsImported)
+
+        val clonedFacts = db.worldDao().getAllFactsForCampaign(imported.campaignId)
+        assertTrue(clonedFacts.any { it.visibility == "PLAYER_KNOWN" && it.objectValue.contains("código secreto") })
+        assertTrue(clonedFacts.any { it.visibility == "DM_ONLY" && it.objectValue == "SEGREDO_MESTRE_ASSASSINO_OCULTO" })
+
+        val clonedInv = db.characterDao().getAllInventoryForCampaign(imported.campaignId)
+        assertTrue(clonedInv.any { it.name == "Chave de Latão" })
+        assertEquals(1, db.worldDao().getAllPlayerNotesForCampaign(imported.campaignId).size)
+        assertEquals(1, db.worldDao().getRelations(imported.campaignId).size)
+    }
+
+    @Test
+    fun `markdown export includes chronicle and stats while strictly excluding DM_ONLY secrets`() = runBlocking {
+        val cid = seedSampleCampaign()
+        val md = manager.exportCampaignMarkdown(cid).getOrThrow()
+
+        assertTrue(md.contains("# Ecos de Pedra"))
+        assertTrue(md.contains("Lyra"))
+        assertTrue(md.contains("Chave de Latão"))
+        assertTrue(md.contains("Cerco do Porto"))
+        assertTrue(md.contains("pisca em código secreto à meia-noite"))
+        assertTrue(md.contains("Investigo o farol abandonado"))
+        assertTrue(md.contains("1 críticos (20)"))
+
+        // Strict zero-leak assertion
+        assertFalse(md.contains("SEGREDO_MESTRE_ASSASSINO_OCULTO"))
+        assertFalse(md.contains("RELOGIO_OCULTO_DO_MESTRE"))
+    }
+
+    @Test
+    fun `closeSessionAndBackup closes current session opens next and creates internal backup`() = runBlocking {
+        val cid = seedSampleCampaign()
+        val summary = manager.closeSessionAndBackup(cid, "Lyra investigou o farol.").getOrThrow()
+
+        assertEquals(1, summary.closedSessionNumber)
+        assertEquals(2, summary.nextSessionNumber)
+        assertEquals(2, summary.totalTurns)
+        assertNotNull(summary.backupFileName)
+
+        val active = db.campaignDao().getActiveSession(cid)
+        assertNotNull(active)
+        assertEquals(2, active!!.sessionNumber)
+
+        val allSessions = db.campaignDao().getSessionsForCampaign(cid)
+        assertEquals(2, allSessions.size)
+        assertNotNull(allSessions.first { it.sessionNumber == 1 }.endedAtEpochMs)
+
+        val backupFile = File(File(context.filesDir, "backups"), summary.backupFileName!!)
+        assertTrue(backupFile.exists())
+        assertTrue(backupFile.readText().contains("Ecos de Pedra"))
+    }
+}
+
+===== END FILE: app/src/test/java/com/example/data/backup/CampaignBackupManagerTest.kt =====
+
+
+===== FILE: app/src/test/java/com/example/domain/ContextBuilderAndLongCampaignTest.kt =====
+package com.example.domain
+
+import com.example.domain.context.ContextBuilder
+import com.example.domain.context.ContextClockEntry
+import com.example.domain.context.ContextInput
+import com.example.domain.context.ContextRelationEntry
+import com.example.domain.context.ContextSummaryEntry
+import com.example.domain.context.ContextTurnEntry
+import com.example.domain.context.LorebookCandidate
+import com.example.domain.context.ProviderCapabilityProfile
+import com.example.domain.context.TokenBudgetConfig
+import com.example.domain.facts.CanonicalFact
+import com.example.domain.facts.FactVisibility
+import com.example.domain.rules.CharacterSheetState
+import com.example.domain.rules.InventoryEntry
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ContextBuilderAndLongCampaignTest {
+
+    private fun baseSheet() = CharacterSheetState(
+        id = "pc-1",
+        name = "Kael",
+        level = 5,
+        hpCurrent = 34,
+        hpMax = 40,
+        baseDefense = 15,
+        stressCurrent = 2,
+        stressMax = 10,
+        attributes = mapOf("FOR" to 14, "DES" to 16, "CON" to 14, "INT" to 12, "SAB" to 12, "CAR" to 10),
+        proficientSkills = setOf("percepcao", "furtividade"),
+        wounds = emptyList(),
+        conditions = emptySet(),
+        gold = 120,
+    )
+
+    @Test
+    fun `context builder is deterministic and bridges narration on provider switch`() {
+        val builder = ContextBuilder()
+        val input = ContextInput(
+            campaignTitle = "Coroa de Cinzas",
+            genreTone = "Fantasia Sombria",
+            lethalityLevel = "STANDARD",
+            playStyle = "BALANCED",
+            linesAndVeils = listOf("Sem violência gráfica extrema"),
+            campaignBible = "O reino de Vaelor ruiu após o Eclipse Escarlate.",
+            styleGuide = "Frases curtas, tom melancólico.",
+            activeRuleModulesLabel = "d20 Clássico + Ferimentos + Estresse",
+            narrationWordLimit = 180,
+            currentTurnIndex = 12,
+            worldTimeFormatted = "Dia 3, 21:30",
+            currentLocationId = "loc-cripta",
+            currentLocationName = "Cripta Submersa",
+            sceneParticipantIds = setOf("npc-lyra"),
+            playerAction = "Pergunto a Lyra sobre o selo quebrado",
+            playerSheet = baseSheet(),
+            inventory = listOf(InventoryEntry("i1", "Lanterna", 1, 1.0)),
+            combatState = null,
+            activeClocks = listOf(ContextClockEntry("c1", "Ritual do Culto", 3, 6, "PLAYER_KNOWN")),
+            relations = listOf(ContextRelationEntry("npc-lyra", "Lyra", 2, "Desconfiada mas aliada")),
+            canonicalFacts = listOf(
+                CanonicalFact("f1", "Selo", "estado", "Quebrado", 10, FactVisibility.PLAYER_KNOWN, setOf("PLAYER", "npc-lyra"), originTurnIndex = 1),
+            ),
+            loreCandidates = listOf(
+                LorebookCandidate("npc-lyra", "NPC", "Lyra", "Erudita exilada", 4.0, 11, 8, true, true),
+            ),
+            summaries = listOf(ContextSummaryEntry("SCENE", 1, 10, "Kael e Lyra desceram até a cripta.", listOf("Encontrar o fragmento do selo"))),
+            recentTurns = listOf(
+                ContextTurnEntry(10, "Abro a porta de ferro", "A dobradiça geme e revela degraus úmidos."),
+                ContextTurnEntry(11, "Acendo a lanterna", "O feixe dourado recorta inscrições antigas na pedra."),
+            ),
+            providerSwitched = true,
+        )
+
+        val a = builder.build(input)
+        val b = builder.build(input)
+        assertEquals(a, b)
+        assertTrue(a.recentTurnsBlock.contains("CONTINUIDADE DE VOZ"))
+        assertTrue(a.breakdown.totalEstimatedTokens <= 6000)
+        assertTrue("f1" in a.breakdown.includedFactIds)
+        assertTrue("npc-lyra" in a.breakdown.includedEntityIds)
+    }
+
+    @Test
+    fun `simulated 300 turn campaign never exceeds token budget and preserves critical facts`() {
+        val builder = ContextBuilder()
+        val budget = TokenBudgetConfig(maxInputTokens = 6_000)
+        val capabilities = ProviderCapabilityProfile(maxContextTokens = 128_000)
+
+        val criticalFactIds = listOf("crit-1", "crit-2", "crit-3")
+        val allFacts = mutableListOf(
+            CanonicalFact("crit-1", "Rei Aldemar", "estado", "Morto por traição na noite do eclipse", 10, FactVisibility.PLAYER_KNOWN, setOf("ALL"), originTurnIndex = 1),
+            CanonicalFact("crit-2", "Lâmina de Obsidiana", "dono", "Kael", 10, FactVisibility.PLAYER_KNOWN, setOf("PLAYER"), originTurnIndex = 5),
+            CanonicalFact("crit-3", "Chave da Cidadela", "segredo", "Oculta sob o altar da capela norte", 10, FactVisibility.DM_ONLY, setOf("npc-abade"), originTurnIndex = 10),
+        )
+        val allEntities = mutableListOf(
+            LorebookCandidate("npc-abade", "NPC", "Abade Malcor", "Guardião cego da capela", 1.0, 10, 9, true, true),
+            LorebookCandidate("loc-capela", "LOCATION", "Capela do Norte", "Ruína tomada por heras", 1.0, 290, 8, false, true),
+        )
+        val allSummaries = mutableListOf<ContextSummaryEntry>()
+        val allTurns = mutableListOf<ContextTurnEntry>()
+
+        for (turn in 1..300) {
+            allTurns += ContextTurnEntry(
+                turnIndex = turn,
+                playerAction = "Investigo o corredor $turn em busca de pistas sobre o culto.",
+                narration = "Você avança pelo corredor $turn enquanto gotas ecoam nas lajes frias e sombras dançam nas paredes antigas.",
+            )
+            if (turn % 5 == 0) {
+                allFacts += CanonicalFact(
+                    id = "minor-$turn",
+                    subject = "Pista $turn",
+                    predicate = "detalhe",
+                    objectValue = "Marca de bota enlameada no setor $turn",
+                    importance = (turn % 5) + 1,
+                    visibility = FactVisibility.PLAYER_KNOWN,
+                    knownBy = setOf("PLAYER"),
+                    originTurnIndex = turn,
+                )
+            }
+            if (turn % 10 == 0) {
+                allEntities += LorebookCandidate(
+                    id = "npc-$turn",
+                    kind = "NPC",
+                    name = "Viajante $turn",
+                    summaryCard = "Comerciante de passagem pelo distrito $turn com relatos de ataques noturnos.",
+                    ftsRelevance = (turn % 4).toDouble(),
+                    lastSeenTurnIndex = turn,
+                    importance = 4,
+                    isPinned = false,
+                    isAlive = true,
+                )
+                allSummaries += ContextSummaryEntry(
+                    tier = "SCENE",
+                    fromTurn = turn - 9,
+                    toTurn = turn,
+                    text = "Resumo da cena T${turn - 9}-T$turn: Kael explorou pistas do setor $turn e evitou emboscadas.",
+                    openHooks = listOf("Decifrar o símbolo do setor $turn"),
+                )
+            }
+
+            val prompt = builder.build(
+                input = ContextInput(
+                    campaignTitle = "Crônica Longa",
+                    genreTone = "Fantasia Sombria",
+                    lethalityLevel = "LETHAL",
+                    playStyle = "BALANCED",
+                    linesAndVeils = listOf("Sem tortura explícita"),
+                    campaignBible = "Kael busca restaurar a Ordem da Aurora antes que o inverno eterno congele o vale.",
+                    styleGuide = "Segunda pessoa, ritmo tenso.",
+                    activeRuleModulesLabel = "d20 Clássico + Ferimentos + Estresse",
+                    narrationWordLimit = 180,
+                    currentTurnIndex = turn,
+                    worldTimeFormatted = "Dia ${1 + turn / 24}, ${(turn % 24).toString().padStart(2, '0')}:00",
+                    currentLocationId = "loc-capela",
+                    currentLocationName = "Capela do Norte",
+                    sceneParticipantIds = setOf("npc-abade"),
+                    playerAction = "Questiono o Abade Malcor sobre a Capela do Norte",
+                    playerSheet = baseSheet(),
+                    inventory = listOf(InventoryEntry("i1", "Lâmina de Obsidiana", 1, 2.0)),
+                    combatState = null,
+                    activeClocks = listOf(ContextClockEntry("clk-1", "Inverno Eterno", (turn / 50).coerceAtMost(6), 6, "PLAYER_KNOWN")),
+                    relations = listOf(ContextRelationEntry("npc-abade", "Abade Malcor", 1, "Cooperativo com cautela")),
+                    canonicalFacts = allFacts,
+                    loreCandidates = allEntities,
+                    summaries = allSummaries,
+                    recentTurns = allTurns.takeLast(12),
+                ),
+                budget = budget,
+                capabilities = capabilities,
+            )
+
+            assertTrue(
+                "Turn $turn exceeded 6000 token budget: ${prompt.breakdown.totalEstimatedTokens}",
+                prompt.breakdown.totalEstimatedTokens <= 6_000,
+            )
+            if (turn == 300) {
+                for (critId in criticalFactIds) {
+                    assertTrue(
+                        "Critical fact $critId missing at turn 300!",
+                        critId in prompt.breakdown.includedFactIds,
+                    )
+                }
+                assertTrue("npc-abade" in prompt.breakdown.includedEntityIds)
+                assertTrue("loc-capela" in prompt.breakdown.includedEntityIds)
+            }
+        }
+    }
+}
+
+===== END FILE: app/src/test/java/com/example/domain/ContextBuilderAndLongCampaignTest.kt =====
+
+
+===== FILE: app/src/test/java/com/example/domain/DiceEngineTest.kt =====
+package com.example.domain
+
+import com.example.domain.dice.AdvantageMode
+import com.example.domain.dice.DiceEngine
+import com.example.domain.dice.DiceParseException
+import com.example.domain.dice.RandomSource
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DiceEngineTest {
+
+    @Test
+    fun `secure random d20 distribution covers all faces evenly`() {
+        val engine = DiceEngine()
+        val counts = IntArray(21)
+        val samples = 10_000
+        repeat(samples) {
+            val roll = engine.roll("1d20")
+            assertTrue(roll.total in 1..20)
+            counts[roll.total]++
+        }
+        val expectedPerFace = samples / 20.0
+        for (face in 1..20) {
+            assertTrue(
+                "Face $face count ${counts[face]} deviated too far from $expectedPerFace",
+                counts[face] in 350..650,
+            )
+        }
+    }
+
+    @Test
+    fun `supports compound expressions keep highest lowest drop lowest and advantage`() {
+        val sequence = listOf(3, 17, 1, 5, 5, 2, 0, 5, 3, 1).iterator()
+        val fakeRandom = RandomSource { bound -> (sequence.next() % bound) }
+        val engine = DiceEngine(fakeRandom)
+
+        val adv = engine.roll("1d20+3", AdvantageMode.ADVANTAGE)
+        // rolls 4 and 18 -> keeps 18 + 3 = 21
+        assertEquals(21, adv.total)
+        assertEquals(2, adv.outcomes.size)
+
+        val kh = engine.roll("4d6kh3")
+        // rolls 2, 6, 6, 3 -> drops 2 -> 6+6+3 = 15
+        assertEquals(15, kh.total)
+        assertEquals(3, kh.outcomes.count { it.kept })
+
+        val dl = engine.roll("3d6dl1")
+        // rolls 1, 6, 4 -> drops 1 -> 10
+        assertEquals(10, dl.total)
+        assertFalse(dl.outcomes.first { it.value == 1 }.kept)
+    }
+
+    @Test
+    fun `exploding dice add extra rolls on max face`() {
+        val sequence = listOf(5, 5, 2, 1).iterator() // 1d6: 6 -> explodes -> 6 -> explodes -> 3
+        val engine = DiceEngine { sequence.next() }
+        val res = engine.roll("1d6!")
+        assertEquals(15, res.total)
+        assertEquals(3, res.outcomes.size)
+        assertTrue(res.outcomes[1].explodedFrom)
+    }
+
+    @Test(expected = DiceParseException::class)
+    fun `invalid notation throws DiceParseException`() {
+        DiceEngine().roll("2d20abc")
+    }
+}
+
+===== END FILE: app/src/test/java/com/example/domain/DiceEngineTest.kt =====
+
+
+===== FILE: app/src/test/java/com/example/domain/FactInvariantCheckerTest.kt =====
+package com.example.domain
+
+import com.example.domain.facts.CanonicalFact
+import com.example.domain.facts.EntityLifecycleSnapshot
+import com.example.domain.facts.FactInvariantChecker
+import com.example.domain.facts.FactVisibility
+import com.example.domain.protocol.FactDeltaDto
+import com.example.domain.protocol.NpcDeltaDto
+import com.example.domain.protocol.StructuredTurnPayload
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class FactInvariantCheckerTest {
+
+    private val checker = FactInvariantChecker()
+
+    @Test
+    fun `dead npc cannot act without resurrection fact`() {
+        val payload = StructuredTurnPayload(
+            npcs = listOf(NpcDeltaDto(id = "npc-1", attitudeDelta = -10, note = "Grita ameaças")),
+        )
+        val report = checker.validatePayloadInvariants(
+            payload = payload,
+            activeFacts = emptyList(),
+            knownEntities = listOf(EntityLifecycleSnapshot("npc-1", "Barão Malakor", isAlive = false)),
+        )
+        assertFalse(report.isValid)
+        assertTrue(report.violations.any { it.code == "DEAD_NPC_ACTION" })
+    }
+
+    @Test
+    fun `contradiction requires explicit supersedes with reason`() {
+        val existingFact = CanonicalFact(
+            id = "fact-10",
+            subject = "Espada Solar",
+            predicate = "dono",
+            objectValue = "Aldric",
+            importance = 9,
+            visibility = FactVisibility.PLAYER_KNOWN,
+            knownBy = setOf("PLAYER"),
+            originTurnIndex = 4,
+        )
+
+        val silentConflict = StructuredTurnPayload(
+            facts = listOf(FactDeltaDto(subj = "Espada Solar", pred = "dono", obj = "Lorde Vane")),
+        )
+        val conflictReport = checker.validatePayloadInvariants(silentConflict, listOf(existingFact), emptyList())
+        assertFalse(conflictReport.isValid)
+        assertTrue(conflictReport.violations.any { it.code == "SILENT_CONTRADICTION" })
+
+        val validSupersede = StructuredTurnPayload(
+            facts = listOf(
+                FactDeltaDto(
+                    subj = "Espada Solar",
+                    pred = "dono",
+                    obj = "Lorde Vane",
+                    supersedes = "fact-10",
+                    supersedeReason = "Lorde Vane desarmou e roubou a espada no duelo",
+                )
+            ),
+        )
+        val validReport = checker.validatePayloadInvariants(validSupersede, listOf(existingFact), emptyList())
+        assertTrue(validReport.isValid)
+        assertEquals("Lorde Vane desarmou e roubou a espada no duelo", validReport.factsToSupersede["fact-10"])
+    }
+
+    @Test
+    fun `dm only facts never leak to player journal and npcs only see known_by`() {
+        val secretFact = CanonicalFact(
+            id = "f-secret",
+            subject = "Prefeito",
+            predicate = "segredo",
+            objectValue = "É um doppelganger",
+            importance = 10,
+            visibility = FactVisibility.DM_ONLY,
+            knownBy = setOf("npc-cultista"),
+            originTurnIndex = 1,
+        )
+        val publicFact = CanonicalFact(
+            id = "f-pub",
+            subject = "Ponte Velha",
+            predicate = "estado",
+            objectValue = "Desabada",
+            importance = 7,
+            visibility = FactVisibility.PLAYER_KNOWN,
+            knownBy = setOf("ALL"),
+            originTurnIndex = 2,
+        )
+
+        val playerJournal = checker.filterForPlayerJournal(listOf(secretFact, publicFact))
+        assertEquals(listOf(publicFact), playerJournal)
+
+        val guardKnowledge = checker.filterForSceneNpcKnowledge(listOf(secretFact, publicFact), setOf("npc-guarda"))
+        assertEquals(listOf(publicFact), guardKnowledge)
+    }
+}
+
+===== END FILE: app/src/test/java/com/example/domain/FactInvariantCheckerTest.kt =====
+
+
+===== FILE: app/src/test/java/com/example/domain/ProtocolValidatorTest.kt =====
+package com.example.domain
+
+import com.example.domain.protocol.PROTOCOL_DELIMITER
+import com.example.domain.protocol.ProtocolValidationResult
+import com.example.domain.protocol.ProtocolValidator
+import com.example.domain.protocol.ReasoningStripper
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ProtocolValidatorTest {
+
+    private val validator = ProtocolValidator()
+
+    @Test
+    fun `strips thinking blocks and parses valid delimited payload`() {
+        val raw = """
+            <think>Vou decidir pedir furtividade porque há guardas.</think>
+            Você se esgueira pelas sombras da viela molhada enquanto duas tochas vacilam no portão.
+            $PROTOCOL_DELIMITER
+            ```json
+            {
+              "rolls": [
+                { "id": "r1", "kind": "CHECK", "stat": "DES", "skill": "furtividade", "dc": 13, "adv": "NORMAL", "why": "Passar sem ser visto pelos guardas" }
+              ],
+              "state": { "hp": [], "items": [], "location": "Viela do Porto", "time_advance_min": 5, "conditions": [] },
+              "facts": [
+                { "subj": "Portão Sul", "pred": "vigilancia", "obj": "Dois guardas armados", "vis": "PLAYER_KNOWN", "importance": 6, "known_by": ["PLAYER"] }
+              ],
+              "npcs": [],
+              "clocks": [],
+              "suggestions": ["Deslizar atrás das carroças", "Distrair com uma pedra", "Recuar para a taverna"],
+              "scene": { "end": false }
+            }
+            ```
+        """.trimIndent()
+
+        val cleaned = ReasoningStripper.strip(raw)
+        assertFalse(cleaned.contains("<think>"))
+
+        val result = validator.parseAndValidate(raw)
+        assertTrue(result is ProtocolValidationResult.Valid)
+        val valid = result as ProtocolValidationResult.Valid
+        assertEquals(1, valid.response.payload.rolls.size)
+        assertEquals(3, valid.response.payload.suggestions.size)
+        assertEquals("Viela do Porto", valid.response.payload.state.location)
+    }
+
+    @Test
+    fun `invalid schema triggers repair errors`() {
+        val broken = """
+            O portão range diante de você.
+            $PROTOCOL_DELIMITER
+            {
+              "rolls": [{ "id": "r1", "kind": "INVENTED", "why": "" }],
+              "facts": [{ "subj": "Rei", "pred": "estado", "obj": "vivo", "vis": "SECRET", "importance": 15, "supersedes": "f-1" }]
+            }
+        """.trimIndent()
+
+        val result = validator.parseAndValidate(broken)
+        assertTrue(result is ProtocolValidationResult.Invalid)
+        val invalid = result as ProtocolValidationResult.Invalid
+        assertTrue(invalid.errors.size >= 4)
+        val repairPrompt = validator.buildRepairPrompt(invalid)
+        assertTrue(repairPrompt.contains(PROTOCOL_DELIMITER))
+    }
+}
+
+===== END FILE: app/src/test/java/com/example/domain/ProtocolValidatorTest.kt =====

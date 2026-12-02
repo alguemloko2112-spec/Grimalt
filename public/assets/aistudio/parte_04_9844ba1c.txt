@@ -1,0 +1,1682 @@
+[PARTE 4 DE 10 - projeto Grimorio]
+
+===== FILE: app/src/main/java/com/example/domain/llm/ProviderTypes.kt =====
+package com.example.domain.llm
+
+enum class ProviderType(
+    val displayName: String,
+    val defaultBaseUrl: String,
+    val defaultNarrationModel: String,
+    val defaultMaintenanceModel: String,
+    val recommendedModels: List<String> = emptyList(),
+) {
+    OPENAI(
+        displayName = "OpenAI",
+        defaultBaseUrl = "https://api.openai.com/v1",
+        defaultNarrationModel = "gpt-4o",
+        defaultMaintenanceModel = "gpt-4o-mini",
+        recommendedModels = listOf("gpt-4o", "gpt-4o-mini", "gpt-4.1-mini"),
+    ),
+    GEMINI(
+        displayName = "Google Gemini",
+        defaultBaseUrl = "https://generativelanguage.googleapis.com/v1beta",
+        defaultNarrationModel = "gemini-2.5-flash",
+        defaultMaintenanceModel = "gemini-2.5-flash-lite",
+        recommendedModels = listOf("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro", "gemini-2.0-flash"),
+    ),
+    CLAUDE(
+        displayName = "Anthropic Claude",
+        defaultBaseUrl = "https://api.anthropic.com/v1",
+        defaultNarrationModel = "claude-sonnet-4-20250514",
+        defaultMaintenanceModel = "claude-3-5-haiku-latest",
+        recommendedModels = listOf("claude-sonnet-4-20250514", "claude-3-5-haiku-latest"),
+    ),
+    GROQ(
+        displayName = "Groq",
+        defaultBaseUrl = "https://api.groq.com/openai/v1",
+        defaultNarrationModel = "llama-3.3-70b-versatile",
+        defaultMaintenanceModel = "llama-3.1-8b-instant",
+        recommendedModels = listOf("llama-3.3-70b-versatile", "llama-3.1-8b-instant"),
+    ),
+    OPENROUTER(
+        displayName = "OpenRouter",
+        defaultBaseUrl = "https://openrouter.ai/api/v1",
+        defaultNarrationModel = "google/gemini-2.5-flash",
+        defaultMaintenanceModel = "google/gemini-2.5-flash",
+        recommendedModels = listOf("google/gemini-2.5-flash", "anthropic/claude-sonnet-4", "deepseek/deepseek-chat-v3-0324:free"),
+    ),
+    DEEPSEEK(
+        displayName = "DeepSeek",
+        defaultBaseUrl = "https://api.deepseek.com/v1",
+        defaultNarrationModel = "deepseek-chat",
+        defaultMaintenanceModel = "deepseek-chat",
+        recommendedModels = listOf("deepseek-chat", "deepseek-reasoner"),
+    ),
+    XAI(
+        displayName = "xAI Grok",
+        defaultBaseUrl = "https://api.x.ai/v1",
+        defaultNarrationModel = "grok-3",
+        defaultMaintenanceModel = "grok-3-mini",
+        recommendedModels = listOf("grok-3", "grok-3-mini"),
+    ),
+    OPENAI_COMPATIBLE(
+        displayName = "Compatível OpenAI / Ollama",
+        defaultBaseUrl = "http://localhost:11434/v1",
+        defaultNarrationModel = "llama3.1:8b",
+        defaultMaintenanceModel = "llama3.2:3b",
+        recommendedModels = listOf("llama3.1:8b", "llama3.2:3b", "qwen2.5:7b"),
+    ),
+}
+
+enum class TaskRole(val usesMaintenanceList: Boolean) {
+    NARRATION(false),
+    OUTCOME(false),
+    SESSION_ZERO(false),
+    INTERVAL_SIM(false),
+    REPAIR(true),
+    SCRIBE(true),
+    SUMMARY(true),
+    FACT_EXTRACT(true),
+    AUDITOR(true),
+}
+
+data class ChatTurnMessage(
+    val role: String, // "user" or "assistant"
+    val content: String,
+)
+
+data class LlmRequestPayload(
+    val taskRole: TaskRole,
+    val systemPromptPrefix: String,
+    val dynamicMemoryContext: String,
+    val historyMessages: List<ChatTurnMessage>,
+    val userPrompt: String,
+    val maxOutputTokens: Int = 800,
+    val temperature: Double = 0.75,
+    val preferJsonMode: Boolean = false,
+)
+
+data class LlmResponse(
+    val text: String,
+    val providerId: String,
+    val providerType: ProviderType,
+    val modelId: String,
+    val keyAlias: String,
+    val promptTokens: Int,
+    val completionTokens: Int,
+    val cachedTokens: Int,
+    val latencyMs: Long,
+    val estimatedCostUsd: Double,
+)
+
+===== END FILE: app/src/main/java/com/example/domain/llm/ProviderTypes.kt =====
+
+
+===== FILE: app/src/main/java/com/example/domain/llm/ProviderUrlPolicy.kt =====
+package com.example.domain.llm
+
+import java.net.URI
+
+sealed class UrlValidationResult {
+    data class Valid(val normalizedBaseUrl: String, val isLocalCleartext: Boolean) : UrlValidationResult()
+    data class Rejected(val reasonPtBr: String) : UrlValidationResult()
+}
+
+object ProviderUrlPolicy {
+
+    fun validate(rawUrl: String, allowLocalHttp: Boolean): UrlValidationResult {
+        val trimmed = rawUrl.trim().trimEnd('/')
+        if (trimmed.isBlank()) {
+            return UrlValidationResult.Rejected("URL base não pode estar vazia.")
+        }
+        val uri = try {
+            URI(trimmed)
+        } catch (_: Throwable) {
+            return UrlValidationResult.Rejected("URL inválida: '$rawUrl'")
+        }
+        val scheme = uri.scheme?.lowercase()
+        val host = uri.host?.lowercase()
+        if (scheme.isNullOrBlank() || host.isNullOrBlank()) {
+            return UrlValidationResult.Rejected("URL precisa incluir protocolo e host válidos.")
+        }
+
+        return when (scheme) {
+            "https" -> UrlValidationResult.Valid(trimmed, isLocalCleartext = false)
+            "http" -> {
+                if (!isLocalOrLanHost(host)) {
+                    UrlValidationResult.Rejected(
+                        "HTTPS obrigatório para servidores remotos ('$host'). HTTP só é permitido em rede local."
+                    )
+                } else if (!allowLocalHttp) {
+                    UrlValidationResult.Rejected(
+                        "HTTP em rede local ('$host') requer confirmação explícita de aviso de segurança."
+                    )
+                } else {
+                    UrlValidationResult.Valid(trimmed, isLocalCleartext = true)
+                }
+            }
+            else -> UrlValidationResult.Rejected("Protocolo não suportado '$scheme'. Use HTTPS.")
+        }
+    }
+
+    fun isLocalOrLanHost(host: String): Boolean {
+        val h = host.lowercase()
+        if (h == "localhost" || h == "127.0.0.1" || h == "::1" || h == "10.0.2.2" || h.endsWith(".local")) {
+            return true
+        }
+        val parts = h.split('.')
+        if (parts.size == 4 && parts.all { it.toIntOrNull() in 0..255 }) {
+            val a = parts[0].toInt()
+            val b = parts[1].toInt()
+            if (a == 10) return true
+            if (a == 192 && b == 168) return true
+            if (a == 172 && b in 16..31) return true
+            if (a == 127) return true
+        }
+        return false
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/domain/llm/ProviderUrlPolicy.kt =====
+
+
+===== FILE: app/src/main/java/com/example/domain/llm/SseStreamParser.kt =====
+package com.example.domain.llm
+
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+
+data class SseLineDelta(
+    val textDelta: String = "",
+    val promptTokens: Int = 0,
+    val completionTokens: Int = 0,
+    val cachedTokens: Int = 0,
+    val isDone: Boolean = false,
+    val blockedReason: String? = null,
+)
+
+class SseStreamParser(
+    private val moshi: Moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build(),
+) {
+    private val mapAdapter = moshi.adapter<Map<String, Any?>>(
+        Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
+    )
+
+    @Suppress("UNCHECKED_CAST")
+    fun parseDataLine(providerType: ProviderType, rawLine: String): SseLineDelta? {
+        val trimmed = rawLine.trim()
+        if (!trimmed.startsWith("data:")) return null
+        val payload = trimmed.removePrefix("data:").trim()
+        if (payload.isEmpty()) return null
+        if (payload == "[DONE]") return SseLineDelta(isDone = true)
+
+        val root = try {
+            mapAdapter.fromJson(payload)
+        } catch (_: Throwable) {
+            return null
+        } ?: return null
+
+        return when (providerType) {
+            ProviderType.GEMINI -> parseGeminiChunk(root)
+            ProviderType.CLAUDE -> parseClaudeChunk(root)
+            else -> parseOpenAiChunk(root)
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun parseOpenAiChunk(root: Map<String, Any?>): SseLineDelta {
+        val usage = root["usage"] as? Map<String, Any?>
+        val promptTokens = usage?.get("prompt_tokens").asInt()
+        val completionTokens = usage?.get("completion_tokens").asInt()
+        val details = usage?.get("prompt_tokens_details") as? Map<String, Any?>
+        val cachedTokens = details?.get("cached_tokens").asInt()
+
+        val choices = root["choices"] as? List<Map<String, Any?>>
+        val first = choices?.firstOrNull()
+        val finishReason = first?.get("finish_reason")?.toString()?.lowercase()
+        if (finishReason == "content_filter") {
+            return SseLineDelta(blockedReason = "Resposta bloqueada pelo filtro de conteúdo.")
+        }
+        val delta = first?.get("delta") as? Map<String, Any?>
+        val text = delta?.get("content")?.toString().orEmpty()
+        return SseLineDelta(
+            textDelta = text,
+            promptTokens = promptTokens,
+            completionTokens = completionTokens,
+            cachedTokens = cachedTokens,
+        )
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun parseGeminiChunk(root: Map<String, Any?>): SseLineDelta {
+        val candidates = root["candidates"] as? List<Map<String, Any?>>
+        val first = candidates?.firstOrNull()
+        val finishReason = first?.get("finishReason")?.toString()?.uppercase()
+        if (finishReason in setOf("SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII")) {
+            return SseLineDelta(blockedReason = "Gemini bloqueou a saída: $finishReason")
+        }
+        val content = first?.get("content") as? Map<String, Any?>
+        val parts = content?.get("parts") as? List<Map<String, Any?>>
+        val text = parts.orEmpty().mapNotNull { it["text"]?.toString() }.joinToString("")
+
+        val usage = root["usageMetadata"] as? Map<String, Any?>
+        return SseLineDelta(
+            textDelta = text,
+            promptTokens = usage?.get("promptTokenCount").asInt(),
+            completionTokens = usage?.get("candidatesTokenCount").asInt(),
+            cachedTokens = usage?.get("cachedContentTokenCount").asInt(),
+        )
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun parseClaudeChunk(root: Map<String, Any?>): SseLineDelta {
+        return when (root["type"]?.toString()) {
+            "message_start" -> {
+                val msg = root["message"] as? Map<String, Any?>
+                val usage = msg?.get("usage") as? Map<String, Any?>
+                SseLineDelta(
+                    promptTokens = usage?.get("input_tokens").asInt(),
+                    cachedTokens = usage?.get("cache_read_input_tokens").asInt(),
+                )
+            }
+            "content_block_delta" -> {
+                val delta = root["delta"] as? Map<String, Any?>
+                val text = delta?.get("text")?.toString().orEmpty()
+                SseLineDelta(textDelta = text)
+            }
+            "message_delta" -> {
+                val usage = root["usage"] as? Map<String, Any?>
+                SseLineDelta(completionTokens = usage?.get("output_tokens").asInt())
+            }
+            "message_stop" -> SseLineDelta(isDone = true)
+            else -> SseLineDelta()
+        }
+    }
+
+    private fun Any?.asInt(): Int = when (this) {
+        is Number -> this.toInt()
+        is String -> this.toIntOrNull() ?: 0
+        else -> 0
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/domain/llm/SseStreamParser.kt =====
+
+
+===== FILE: app/src/main/java/com/example/domain/orchestrator/CoherenceAuditor.kt =====
+package com.example.domain.orchestrator
+
+import com.example.data.db.GrimorioDatabase
+import com.example.data.db.entities.EventEntity
+import com.example.domain.llm.LlmRequestPayload
+import com.example.domain.llm.ProviderRouter
+import com.example.domain.llm.RouterOutcome
+import com.example.domain.llm.TaskRole
+import com.squareup.moshi.JsonClass
+import com.squareup.moshi.Moshi
+import java.util.UUID
+
+@JsonClass(generateAdapter = true)
+data class AuditIssueDto(
+    val severity: String = "MEDIA", // ALTA, MEDIA, BAIXA
+    val description: String = "",
+    val suggestedFix: String = "",
+)
+
+@JsonClass(generateAdapter = true)
+data class AuditReportDto(
+    val issues: List<AuditIssueDto> = emptyList(),
+)
+
+data class AuditExecutionResult(
+    val issues: List<AuditIssueDto>,
+    val usedAiModel: Boolean,
+)
+
+class CoherenceAuditor(
+    private val db: GrimorioDatabase,
+    private val providerRouter: ProviderRouter,
+    private val moshi: Moshi,
+) {
+    private val reportAdapter = moshi.adapter(AuditReportDto::class.java)
+
+    suspend fun runAudit(
+        campaignId: String,
+        useAiIfAvailable: Boolean = true,
+    ): AuditExecutionResult {
+        val campaign = db.campaignDao().getCampaign(campaignId)
+            ?: return AuditExecutionResult(emptyList(), usedAiModel = false)
+        val activeFacts = db.worldDao().getActiveFacts(campaignId)
+        val entities = db.worldDao().getEntities(campaignId)
+        val recentTurns = db.campaignDao().getRecentActiveTurns(campaignId, 5).sortedBy { it.turnIndex }
+        val player = db.characterDao().getPlayerCharacter(campaignId)
+
+        val issues = mutableListOf<AuditIssueDto>()
+
+        // 1. Deterministic offline checks (0 tokens)
+        if (player != null) {
+            if (player.hpCurrent < 0 || player.hpCurrent > player.hpMax) {
+                issues += AuditIssueDto(
+                    severity = "ALTA",
+                    description = "PV de ${player.name} fora dos limites (${player.hpCurrent}/${player.hpMax}).",
+                    suggestedFix = "Ajustar PV na Ficha para 0..${player.hpMax}.",
+                )
+            }
+        }
+
+        // Check dead NPCs appearing alive in recent narration without resurrection keyword
+        val deadNpcs = entities.filter { it.kind == "NPC" && !it.isAlive }
+        val latestTurn = recentTurns.lastOrNull()
+        if (latestTurn != null && deadNpcs.isNotEmpty()) {
+            val lowerNarration = latestTurn.narration.lowercase()
+            deadNpcs.forEach { dead ->
+                val deadName = dead.name.lowercase()
+                if (deadName.length >= 3 &&
+                    lowerNarration.contains(deadName) &&
+                    !lowerNarration.contains("cadáver") &&
+                    !lowerNarration.contains("túmulo") &&
+                    !lowerNarration.contains("memória") &&
+                    !lowerNarration.contains("espírito") &&
+                    !lowerNarration.contains("ressuscit")
+                ) {
+                    issues += AuditIssueDto(
+                        severity = "MEDIA",
+                        description = "NPC marcado como morto ('${dead.name}') foi citado no turno ${latestTurn.turnIndex}.",
+                        suggestedFix = "Confirmar se foi apenas menção/memória ou se houve inconsistência narrativa.",
+                    )
+                }
+            }
+        }
+
+        // Check conflicting active facts on identical subject+predicate
+        val groupedFacts = activeFacts.groupBy { "${it.subject.trim().lowercase()}::${it.predicate.trim().lowercase()}" }
+        groupedFacts.forEach { (_, list) ->
+            val distinctVals = list.map { it.objectValue.trim().lowercase() }.distinct()
+            if (distinctVals.size > 1 && list.first().predicate.lowercase() in setOf("estado", "local", "status", "lealdade")) {
+                issues += AuditIssueDto(
+                    severity = "MEDIA",
+                    description = "Fatos ativos possivelmente conflitantes para '${list.first().subject} (${list.first().predicate})': ${list.joinToString(" vs ") { it.objectValue }}.",
+                    suggestedFix = "Substituir o fato antigo usando 'supersedes' no próximo turno ou corrigir manualmente.",
+                )
+            }
+        }
+
+        var usedAi = false
+        if (useAiIfAvailable && recentTurns.isNotEmpty()) {
+            val prompt = buildString {
+                appendLine("Audite a coerência desta campanha de RPG solo em pt-BR. Aponte APENAS contradições reais (ex: NPC morto agindo vivo, local impossível, fato canônico quebrado). Se estiver tudo coerente, retorne issues: [].")
+                appendLine("Local atual: ${campaign.currentLocationName}")
+                appendLine("Fatos ativos (top 15):")
+                activeFacts.take(15).forEach { appendLine("- ${it.subject} | ${it.predicate}: ${it.objectValue}") }
+                appendLine("NPCs mortos: ${deadNpcs.joinToString(", ") { it.name }.ifBlank { "nenhum" }}")
+                appendLine("Últimos turnos:")
+                recentTurns.forEach { appendLine("T${it.turnIndex}: ${it.playerAction} -> ${it.narration.take(260)}") }
+                appendLine()
+                appendLine("""Responda apenas JSON: {"issues":[{"severity":"ALTA|MEDIA|BAIXA","description":"...","suggestedFix":"..."}]}""")
+            }
+
+            val session = db.campaignDao().getActiveSession(campaignId)
+            val outcome = providerRouter.execute(campaignId, session?.id, latestTurn?.id, TaskRole.AUDITOR) { _, _ ->
+                LlmRequestPayload(
+                    taskRole = TaskRole.AUDITOR,
+                    systemPromptPrefix = "Você é o Auditor de Coerência de RPG. Retorne apenas JSON válido.",
+                    dynamicMemoryContext = "",
+                    historyMessages = emptyList(),
+                    userPrompt = prompt,
+                    maxOutputTokens = 320,
+                    temperature = 0.1,
+                    preferJsonMode = true,
+                )
+            }
+            if (outcome is RouterOutcome.Success) {
+                usedAi = true
+                parseReport(outcome.response.text)?.issues.orEmpty()
+                    .filter { it.description.isNotBlank() }
+                    .forEach { aiIssue ->
+                        if (issues.none { it.description.equals(aiIssue.description, ignoreCase = true) }) {
+                            issues += aiIssue
+                        }
+                    }
+            }
+        }
+
+        if (issues.isNotEmpty()) {
+            val session = db.campaignDao().getActiveSession(campaignId)
+            val turnIdx = latestTurn?.turnIndex ?: 0
+            db.campaignDao().insertEvents(
+                listOf(
+                    EventEntity(
+                        id = UUID.randomUUID().toString(),
+                        campaignId = campaignId,
+                        sessionId = session?.id ?: "audit",
+                        turnId = latestTurn?.id ?: "audit-$turnIdx",
+                        turnIndex = turnIdx,
+                        eventType = "COHERENCE_AUDIT",
+                        payloadJson = """{"issueCount":${issues.size}}""",
+                        searchableText = "Auditoria de coerência: ${issues.joinToString("; ") { it.description }}",
+                        importance = 6,
+                        createdAtEpochMs = System.currentTimeMillis(),
+                    )
+                )
+            )
+        }
+
+        return AuditExecutionResult(issues = issues, usedAiModel = usedAi)
+    }
+
+    private fun parseReport(raw: String): AuditReportDto? {
+        val cleaned = raw.trim()
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+        return try {
+            reportAdapter.fromJson(cleaned)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/domain/orchestrator/CoherenceAuditor.kt =====
+
+
+===== FILE: app/src/main/java/com/example/domain/orchestrator/DeltaApplier.kt =====
+package com.example.domain.orchestrator
+
+import com.example.data.db.entities.CampaignEntity
+import com.example.data.db.entities.CharacterEntity
+import com.example.data.db.entities.ClockEntity
+import com.example.data.db.entities.EventEntity
+import com.example.data.db.entities.FactEntity
+import com.example.data.db.entities.GameEntityRecord
+import com.example.data.db.entities.InventoryItemEntity
+import com.example.data.db.entities.RelationEntity
+import com.example.data.db.entities.RollLogEntity
+import com.example.data.db.entities.TurnEntity
+import com.example.data.repository.CommittedTurnBundle
+import com.example.domain.facts.CanonicalFact
+import com.example.domain.facts.EntityLifecycleSnapshot
+import com.example.domain.facts.FactInvariantChecker
+import com.example.domain.facts.FactStatus
+import com.example.domain.facts.FactVisibility
+import com.example.domain.llm.LlmResponse
+import com.example.domain.protocol.ParsedMasterResponse
+import com.example.domain.rules.ActiveWound
+import com.example.domain.rules.CharacterSheetState
+import com.example.domain.rules.RulesEngine
+import com.example.domain.rules.WoundSeverity
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
+import java.util.UUID
+
+class DeltaApplier(
+    private val factInvariantChecker: FactInvariantChecker,
+    private val moshi: Moshi,
+) {
+    private val stringListAdapter = moshi.adapter<List<String>>(
+        Types.newParameterizedType(List::class.java, String::class.java)
+    )
+    private val stringIntMapAdapter = moshi.adapter<Map<String, Int>>(
+        Types.newParameterizedType(Map::class.java, String::class.java, Integer::class.javaObjectType)
+    )
+    private val woundListAdapter = moshi.adapter<List<ActiveWound>>(
+        Types.newParameterizedType(List::class.java, ActiveWound::class.java)
+    )
+
+    fun buildCommittedBundle(
+        campaign: CampaignEntity,
+        sessionId: String,
+        turnIndex: Int,
+        playerAction: String,
+        parsed: ParsedMasterResponse,
+        llmMeta: LlmResponse,
+        playerCharacter: CharacterEntity?,
+        currentInventory: List<InventoryItemEntity>,
+        activeFacts: List<CanonicalFact>,
+        entities: List<GameEntityRecord>,
+        clocks: List<ClockEntity>,
+        relations: List<RelationEntity>,
+        rulesEngine: RulesEngine,
+        resolvedRolls: List<ResolvedRollEntry>,
+        nowMs: Long,
+    ): Pair<CommittedTurnBundle, List<String>> {
+        val warnings = mutableListOf<String>()
+        val payload = parsed.payload
+        val turnId = UUID.randomUUID().toString()
+        val events = mutableListOf<EventEntity>()
+
+        val entitySnapshots = entities.map { EntityLifecycleSnapshot(it.id, it.name, it.isAlive) }
+        val invariantReport = factInvariantChecker.validatePayloadInvariants(
+            payload = payload,
+            activeFacts = activeFacts,
+            knownEntities = entitySnapshots,
+        )
+        if (!invariantReport.isValid) {
+            invariantReport.violations.forEach { warnings += it.messagePtBr }
+        }
+
+        // 1. Character HP / Stress / Wounds / Conditions via RulesEngine
+        var updatedChar = playerCharacter
+        if (updatedChar != null) {
+            var sheet = toSheetState(updatedChar)
+            val newConditions = sheet.conditions.toMutableSet()
+            payload.state.conditions.forEach { if (it.isNotBlank()) newConditions += it.trim().lowercase() }
+
+            val playerHpDelta = payload.state.hp
+                .filter { it.who.equals("player", true) || it.who.equals("jogador", true) || it.who.equals(updatedChar.name, true) }
+                .sumOf { it.delta }
+
+            val woundsList = sheet.wounds.toMutableList()
+            if (playerHpDelta != 0) {
+                val hpOutcome = rulesEngine.applyHpDelta(sheet, playerHpDelta) { UUID.randomUUID().toString() }
+                sheet = sheet.copy(hpCurrent = hpOutcome.newHp)
+                hpOutcome.newWound?.let { wound ->
+                    woundsList += wound
+                    events += makeEvent(
+                        campaignId = campaign.id,
+                        sessionId = sessionId,
+                        turnId = turnId,
+                        turnIndex = turnIndex,
+                        type = "WOUND_CHANGE",
+                        payloadJson = """{"label":"${wound.label.escapeJson()}","severity":"${wound.severity.name}"}""",
+                        searchableText = "${updatedChar.name} sofreu ${wound.label}",
+                        importance = 8,
+                        nowMs = nowMs,
+                    )
+                }
+                newConditions += hpOutcome.addedConditions
+                events += makeEvent(
+                    campaignId = campaign.id,
+                    sessionId = sessionId,
+                    turnId = turnId,
+                    turnIndex = turnIndex,
+                    type = "HP_DELTA",
+                    payloadJson = """{"delta":$playerHpDelta,"newHp":${hpOutcome.newHp}}""",
+                    searchableText = "${updatedChar.name} PV delta $playerHpDelta para ${hpOutcome.newHp}",
+                    importance = 6,
+                    nowMs = nowMs,
+                )
+            }
+
+            val playerStressDelta = payload.state.stress
+                .filter { it.who.equals("player", true) || it.who.equals("jogador", true) || it.who.equals(updatedChar.name, true) }
+                .sumOf { it.delta }
+            if (playerStressDelta != 0) {
+                val stressOutcome = rulesEngine.applyStressDelta(sheet.copy(wounds = woundsList), playerStressDelta)
+                sheet = sheet.copy(stressCurrent = stressOutcome.newStress)
+                newConditions += stressOutcome.addedConditions
+                events += makeEvent(
+                    campaignId = campaign.id,
+                    sessionId = sessionId,
+                    turnId = turnId,
+                    turnIndex = turnIndex,
+                    type = "STRESS_DELTA",
+                    payloadJson = """{"delta":$playerStressDelta,"newStress":${stressOutcome.newStress}}""",
+                    searchableText = "${updatedChar.name} estresse delta $playerStressDelta",
+                    importance = 6,
+                    nowMs = nowMs,
+                )
+            }
+
+            updatedChar = updatedChar.copy(
+                hpCurrent = sheet.hpCurrent,
+                stressCurrent = sheet.stressCurrent,
+                woundsJson = woundListAdapter.toJson(woundsList),
+                conditionsJson = stringListAdapter.toJson(newConditions.toList()),
+                updatedAtEpochMs = nowMs,
+            )
+        }
+
+        // 2. Inventory Items
+        val upsertedItems = mutableListOf<InventoryItemEntity>()
+        val deletedItemIds = mutableListOf<String>()
+        if (updatedChar != null) {
+            val inventoryMap = currentInventory.associateBy { it.name.lowercase() }.toMutableMap()
+            for (op in payload.state.items) {
+                val key = op.name.trim().lowercase()
+                val existing = inventoryMap[key]
+                when (op.op.uppercase()) {
+                    "ADD" -> {
+                        val updated = existing?.copy(
+                            quantity = existing.quantity + op.qty,
+                            updatedAtEpochMs = nowMs,
+                        ) ?: InventoryItemEntity(
+                            id = UUID.randomUUID().toString(),
+                            campaignId = campaign.id,
+                            ownerCharacterId = updatedChar.id,
+                            name = op.name.trim(),
+                            description = "",
+                            quantity = op.qty,
+                            unitWeight = op.weight ?: 1.0,
+                            isEquipped = false,
+                            tagsJson = "[]",
+                            updatedAtEpochMs = nowMs,
+                        )
+                        inventoryMap[key] = updated
+                        upsertedItems += updated
+                    }
+                    "REMOVE", "USE" -> if (existing != null) {
+                        val remaining = existing.quantity - op.qty
+                        if (remaining <= 0) {
+                            inventoryMap.remove(key)
+                            deletedItemIds += existing.id
+                        } else {
+                            val updated = existing.copy(quantity = remaining, updatedAtEpochMs = nowMs)
+                            inventoryMap[key] = updated
+                            upsertedItems += updated
+                        }
+                    }
+                    "EQUIP", "UNEQUIP" -> if (existing != null) {
+                        val updated = existing.copy(
+                            isEquipped = op.op.equals("EQUIP", ignoreCase = true),
+                            updatedAtEpochMs = nowMs,
+                        )
+                        inventoryMap[key] = updated
+                        upsertedItems += updated
+                    }
+                }
+                events += makeEvent(
+                    campaignId = campaign.id,
+                    sessionId = sessionId,
+                    turnId = turnId,
+                    turnIndex = turnIndex,
+                    type = "ITEM_OP",
+                    payloadJson = """{"op":"${op.op}","name":"${op.name.escapeJson()}","qty":${op.qty}}""",
+                    searchableText = "${op.op} ${op.name} x${op.qty}",
+                    importance = 4,
+                    nowMs = nowMs,
+                )
+            }
+        }
+
+        // 3. Facts (only apply valid non-contradicting facts or valid supersedes)
+        val blockedFactIndices = mutableSetOf<Int>()
+        val activeFactById = activeFacts.filter { it.status == FactStatus.ACTIVE }.associateBy { it.id }
+        val addedFacts = mutableListOf<FactEntity>()
+        val supersededFacts = mutableMapOf<String, String>()
+
+        payload.facts.forEachIndexed { idx, f ->
+            if (!f.supersedes.isNullOrBlank()) {
+                if (f.supersedes in activeFactById && !f.supersedeReason.isNullOrBlank()) {
+                    supersededFacts[f.supersedes] = f.supersedeReason.trim()
+                    events += makeEvent(
+                        campaignId = campaign.id,
+                        sessionId = sessionId,
+                        turnId = turnId,
+                        turnIndex = turnIndex,
+                        type = "FACT_SUPERSEDED",
+                        payloadJson = """{"oldId":"${f.supersedes}","reason":"${f.supersedeReason.escapeJson()}"}""",
+                        searchableText = "Fato substituído ${f.subj} ${f.pred}: ${f.supersedeReason}",
+                        importance = f.importance,
+                        nowMs = nowMs,
+                    )
+                } else {
+                    blockedFactIndices += idx
+                }
+            }
+            if (idx !in blockedFactIndices) {
+                val vis = if (f.vis.equals("DM_ONLY", true)) FactVisibility.DM_ONLY else FactVisibility.PLAYER_KNOWN
+                val factEntity = FactEntity(
+                    id = UUID.randomUUID().toString(),
+                    campaignId = campaign.id,
+                    subject = f.subj.trim(),
+                    predicate = f.pred.trim(),
+                    objectValue = f.obj.trim(),
+                    importance = f.importance.coerceIn(1, 10),
+                    visibility = vis.name,
+                    knownByJson = stringListAdapter.toJson(f.knownBy.ifEmpty { listOf("PLAYER") }),
+                    status = FactStatus.ACTIVE.name,
+                    supersedesFactId = f.supersedes,
+                    supersedeReason = f.supersedeReason,
+                    originTurnIndex = turnIndex,
+                    createdAtEpochMs = nowMs,
+                )
+                addedFacts += factEntity
+                events += makeEvent(
+                    campaignId = campaign.id,
+                    sessionId = sessionId,
+                    turnId = turnId,
+                    turnIndex = turnIndex,
+                    type = "FACT_ADDED",
+                    payloadJson = """{"subj":"${f.subj.escapeJson()}","pred":"${f.pred.escapeJson()}","obj":"${f.obj.escapeJson()}"}""",
+                    searchableText = "${f.subj} ${f.pred} ${f.obj}",
+                    importance = f.importance,
+                    nowMs = nowMs,
+                )
+            }
+        }
+
+        // 4. Clocks
+        val clockMap = clocks.associateBy { it.id }.toMutableMap()
+        val upsertedClocks = mutableListOf<ClockEntity>()
+        for (cDelta in payload.clocks) {
+            val target = clockMap[cDelta.id] ?: continue
+            val nextSeg = (target.currentSegments + cDelta.advance).coerceIn(0, target.maxSegments)
+            val nextStatus = if (nextSeg >= target.maxSegments) "TRIGGERED" else target.status
+            val updated = target.copy(
+                currentSegments = nextSeg,
+                status = nextStatus,
+                updatedAtEpochMs = nowMs,
+            )
+            clockMap[cDelta.id] = updated
+            upsertedClocks += updated
+            events += makeEvent(
+                campaignId = campaign.id,
+                sessionId = sessionId,
+                turnId = turnId,
+                turnIndex = turnIndex,
+                type = "CLOCK_ADVANCE",
+                payloadJson = """{"id":"${target.id}","advance":${cDelta.advance},"current":$nextSeg,"max":${target.maxSegments}}""",
+                searchableText = "Relógio ${target.title} avançou para $nextSeg/${target.maxSegments}",
+                importance = 7,
+                nowMs = nowMs,
+            )
+        }
+
+        // 5. NPC relations (skip dead NPCs unless resurrected)
+        val deadIds = entities.filter { !it.isAlive }.map { it.id.lowercase() }.toSet()
+        val relMap = relations.associateBy { it.npcEntityId }.toMutableMap()
+        val upsertedRelations = mutableListOf<RelationEntity>()
+        for (npcDelta in payload.npcs) {
+            if (npcDelta.id.lowercase() in deadIds) continue
+            val existing = relMap[npcDelta.id]
+            val npcName = entities.firstOrNull { it.id == npcDelta.id }?.name ?: npcDelta.id
+            val nextScore = ((existing?.attitudeScore ?: 0) + npcDelta.attitudeDelta).coerceIn(-100, 100)
+            val updatedRel = RelationEntity(
+                id = existing?.id ?: UUID.randomUUID().toString(),
+                campaignId = campaign.id,
+                npcEntityId = npcDelta.id,
+                npcName = npcName,
+                attitudeScore = nextScore,
+                trustNotes = npcDelta.note ?: existing?.trustNotes.orEmpty(),
+                lastUpdatedTurnIndex = turnIndex,
+            )
+            relMap[npcDelta.id] = updatedRel
+            upsertedRelations += updatedRel
+            events += makeEvent(
+                campaignId = campaign.id,
+                sessionId = sessionId,
+                turnId = turnId,
+                turnIndex = turnIndex,
+                type = "NPC_ATTITUDE",
+                payloadJson = """{"npcId":"${npcDelta.id}","delta":${npcDelta.attitudeDelta},"score":$nextScore}""",
+                searchableText = "$npcName atitude $nextScore ${npcDelta.note.orEmpty()}",
+                importance = 5,
+                nowMs = nowMs,
+            )
+        }
+
+        // 6. Location & World Time
+        val nextLocation = payload.state.location?.takeIf { it.isNotBlank() } ?: campaign.currentLocationName
+        if (nextLocation != campaign.currentLocationName) {
+            events += makeEvent(
+                campaignId = campaign.id,
+                sessionId = sessionId,
+                turnId = turnId,
+                turnIndex = turnIndex,
+                type = "LOCATION_CHANGE",
+                payloadJson = """{"location":"${nextLocation.escapeJson()}"}""",
+                searchableText = "Local alterado para $nextLocation",
+                importance = 6,
+                nowMs = nowMs,
+            )
+        }
+        val nextWorldTime = campaign.worldTimeMinutes + payload.state.timeAdvanceMin.coerceAtLeast(0)
+        if (payload.state.timeAdvanceMin > 0) {
+            events += makeEvent(
+                campaignId = campaign.id,
+                sessionId = sessionId,
+                turnId = turnId,
+                turnIndex = turnIndex,
+                type = "TIME_ADVANCE",
+                payloadJson = """{"minutes":${payload.state.timeAdvanceMin}}""",
+                searchableText = "Tempo avançou ${payload.state.timeAdvanceMin} minutos",
+                importance = 2,
+                nowMs = nowMs,
+            )
+        }
+
+        val updatedCampaign = campaign.copy(
+            currentLocationName = nextLocation,
+            worldTimeMinutes = nextWorldTime,
+            lastProviderId = llmMeta.providerId,
+            lastModelId = llmMeta.modelId,
+            updatedAtEpochMs = nowMs,
+        )
+
+        val rollLogs = resolvedRolls.map { it.logEntity.copy(turnId = turnId) }
+        rollLogs.forEach { log ->
+            events += makeEvent(
+                campaignId = campaign.id,
+                sessionId = sessionId,
+                turnId = turnId,
+                turnIndex = turnIndex,
+                type = "ROLL",
+                payloadJson = """{"expr":"${log.expression}","total":${log.total},"success":${log.success}}""",
+                searchableText = "Rolagem ${log.reason} ${log.expression} total ${log.total}",
+                importance = 4,
+                nowMs = nowMs,
+            )
+        }
+
+        val turnEntity = TurnEntity(
+            id = turnId,
+            campaignId = campaign.id,
+            sessionId = sessionId,
+            turnIndex = turnIndex,
+            playerAction = playerAction,
+            narration = parsed.narration,
+            structuredJson = parsed.rawJson,
+            suggestionsJson = stringListAdapter.toJson(payload.suggestions),
+            providerId = llmMeta.providerId,
+            modelId = llmMeta.modelId,
+            inputTokens = llmMeta.promptTokens,
+            outputTokens = llmMeta.completionTokens,
+            cachedTokens = llmMeta.cachedTokens,
+            latencyMs = llmMeta.latencyMs,
+            isRewound = false,
+            createdAtEpochMs = nowMs,
+        )
+
+        return CommittedTurnBundle(
+            campaignUpdated = updatedCampaign,
+            turn = turnEntity,
+            events = events,
+            updatedPlayerCharacter = updatedChar,
+            upsertedItems = upsertedItems,
+            deletedItemIds = deletedItemIds,
+            addedFacts = addedFacts,
+            supersededFacts = supersededFacts,
+            upsertedClocks = upsertedClocks,
+            upsertedRelations = upsertedRelations,
+            rollLogs = rollLogs,
+        ) to warnings
+    }
+
+    fun toSheetState(entity: CharacterEntity): CharacterSheetState {
+        val attrs = try {
+            stringIntMapAdapter.fromJson(entity.attributesJson).orEmpty()
+        } catch (_: Throwable) {
+            mapOf("FOR" to 10, "DES" to 10, "CON" to 10, "INT" to 10, "SAB" to 10, "CAR" to 10)
+        }
+        val skills = try {
+            stringListAdapter.fromJson(entity.skillsJson).orEmpty().toSet()
+        } catch (_: Throwable) {
+            emptySet()
+        }
+        val wounds = try {
+            woundListAdapter.fromJson(entity.woundsJson).orEmpty()
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        val conditions = try {
+            stringListAdapter.fromJson(entity.conditionsJson).orEmpty().toSet()
+        } catch (_: Throwable) {
+            emptySet()
+        }
+        return CharacterSheetState(
+            id = entity.id,
+            name = entity.name,
+            level = entity.level,
+            hpCurrent = entity.hpCurrent,
+            hpMax = entity.hpMax,
+            baseDefense = entity.defenseAc,
+            stressCurrent = entity.stressCurrent,
+            stressMax = entity.stressMax,
+            attributes = attrs,
+            proficientSkills = skills,
+            wounds = wounds,
+            conditions = conditions,
+            gold = entity.gold,
+        )
+    }
+
+    private fun makeEvent(
+        campaignId: String,
+        sessionId: String,
+        turnId: String,
+        turnIndex: Int,
+        type: String,
+        payloadJson: String,
+        searchableText: String,
+        importance: Int,
+        nowMs: Long,
+    ) = EventEntity(
+        id = UUID.randomUUID().toString(),
+        campaignId = campaignId,
+        sessionId = sessionId,
+        turnId = turnId,
+        turnIndex = turnIndex,
+        eventType = type,
+        payloadJson = payloadJson,
+        searchableText = searchableText,
+        importance = importance,
+        isPinned = false,
+        createdAtEpochMs = nowMs,
+    )
+
+    private fun String.escapeJson(): String =
+        replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ")
+}
+
+===== END FILE: app/src/main/java/com/example/domain/orchestrator/DeltaApplier.kt =====
+
+
+===== FILE: app/src/main/java/com/example/domain/orchestrator/IntervalSimulator.kt =====
+package com.example.domain.orchestrator
+
+import com.example.data.db.GrimorioDatabase
+import com.example.data.db.entities.EventEntity
+import com.example.data.db.entities.TurnEntity
+import com.example.data.repository.CampaignRepository
+import com.example.data.repository.CommittedTurnBundle
+import com.example.domain.dice.DiceEngine
+import com.example.domain.llm.LlmRequestPayload
+import com.example.domain.llm.ProviderRouter
+import com.example.domain.llm.RouterOutcome
+import com.example.domain.llm.TaskRole
+import com.example.domain.random.RandomTableCategory
+import com.example.domain.random.RandomTablesAndOracle
+import com.example.domain.rules.RuleModuleFlag
+import com.example.domain.rules.RulesEngine
+import com.example.domain.rules.RulesetLoader
+import java.util.UUID
+
+enum class IntervalKind(val labelPtBr: String) {
+    SHORT_REST("Descanso Curto (1h)"),
+    LONG_REST("Descanso Longo (8h)"),
+    TRAVEL("Viagem (4h)"),
+}
+
+data class IntervalSimulationResult(
+    val narrative: String,
+    val healedHp: Int,
+    val relievedStress: Int,
+    val timeAdvanceMinutes: Int,
+    val worldCue: String,
+    val clocksAdvanced: List<String>,
+)
+
+class IntervalSimulator(
+    private val db: GrimorioDatabase,
+    private val campaignRepository: CampaignRepository,
+    private val providerRouter: ProviderRouter,
+    private val rulesetLoader: RulesetLoader,
+    private val diceEngine: DiceEngine,
+    private val randomTables: RandomTablesAndOracle,
+    private val deltaApplier: DeltaApplier,
+) {
+    suspend fun simulate(campaignId: String, kind: IntervalKind): Result<IntervalSimulationResult> {
+        val campaign = db.campaignDao().getCampaign(campaignId)
+            ?: return Result.failure(IllegalStateException("Campanha não encontrada."))
+        val playerChar = db.characterDao().getPlayerCharacter(campaignId)
+            ?: return Result.failure(IllegalStateException("Ficha não encontrada."))
+        val session = db.campaignDao().getActiveSession(campaignId)
+            ?: campaignRepository.createInitialSession(campaignId, 1, "Sessão 1")
+
+        val ruleset = rulesetLoader.loadDefault()
+        val enabled = campaignRepository.parseJsonStringList(campaign.enabledRuleModulesJson)
+            .ifEmpty { RuleModuleFlag.entries.map { it.id } }
+            .toSet()
+        val rulesEngine = RulesEngine(ruleset, enabled, diceEngine)
+        val sheet = deltaApplier.toSheetState(playerChar)
+
+        var healedHp = 0
+        var relievedStress = 0
+        val advanceMinutes: Int
+        var nextHp = playerChar.hpCurrent
+        var nextStress = playerChar.stressCurrent
+
+        when (kind) {
+            IntervalKind.SHORT_REST -> {
+                val rest = rulesEngine.applyRest(sheet, longRest = false)
+                healedHp = rest.healedHp
+                relievedStress = rest.relievedStress
+                advanceMinutes = rest.timeAdvanceMinutes
+                nextHp = rest.newHp
+                nextStress = rest.newStress
+            }
+            IntervalKind.LONG_REST -> {
+                val rest = rulesEngine.applyRest(sheet, longRest = true)
+                healedHp = rest.healedHp
+                relievedStress = rest.relievedStress
+                advanceMinutes = rest.timeAdvanceMinutes
+                nextHp = rest.newHp
+                nextStress = rest.newStress
+            }
+            IntervalKind.TRAVEL -> {
+                advanceMinutes = 240
+            }
+        }
+
+        val weather = randomTables.drawAvoidingRepeats(
+            RandomTableCategory.WEATHER,
+            "Geral",
+            RandomTablesAndOracle.builtInWeather,
+            emptyList(),
+        ).entry
+        val worldCue = when (kind) {
+            IntervalKind.TRAVEL -> randomTables.drawAvoidingRepeats(
+                RandomTableCategory.ENCOUNTER, "Estrada", RandomTablesAndOracle.builtInEncounters, emptyList()
+            ).entry
+            else -> randomTables.drawAvoidingRepeats(
+                RandomTableCategory.RUMOR, "Geral", RandomTablesAndOracle.builtInRumors, emptyList()
+            ).entry
+        }
+
+        val clocks = db.worldDao().getActiveClocks(campaignId)
+        val advancedClockNames = mutableListOf<String>()
+        val updatedClocks = if (kind != IntervalKind.SHORT_REST && clocks.isNotEmpty()) {
+            clocks.take(2).map { clk ->
+                val seg = (clk.currentSegments + 1).coerceAtMost(clk.maxSegments)
+                advancedClockNames += "${clk.title} ($seg/${clk.maxSegments})"
+                clk.copy(
+                    currentSegments = seg,
+                    status = if (seg >= clk.maxSegments) "TRIGGERED" else clk.status,
+                    updatedAtEpochMs = System.currentTimeMillis(),
+                )
+            }
+        } else emptyList()
+
+        val prompt = """
+            Simule o intervalo '${kind.labelPtBr}' em '${campaign.title}' (local: ${campaign.currentLocationName}).
+            Clima sorteado: $weather.
+            Evento/Rumor sorteado: $worldCue.
+            Relógios que avançaram: ${if (advancedClockNames.isEmpty()) "nenhum" else advancedClockNames.joinToString(", ")}.
+            Narre em 1 parágrafo curto (segunda pessoa, presente) o que mudou no mundo durante esse tempo e encerre perguntando "O que você faz?".
+        """.trimIndent()
+
+        val llmRes = providerRouter.execute(campaignId, session.id, null, TaskRole.INTERVAL_SIM) { _, _ ->
+            LlmRequestPayload(
+                taskRole = TaskRole.INTERVAL_SIM,
+                systemPromptPrefix = "Você é o Mestre Autônomo de RPG solo em pt-BR. Narração concisa e atmosférica.",
+                dynamicMemoryContext = campaign.campaignBible,
+                historyMessages = emptyList(),
+                userPrompt = prompt,
+                maxOutputTokens = 320,
+                temperature = 0.75,
+            )
+        }
+
+        val narrative = if (llmRes is RouterOutcome.Success) {
+            llmRes.response.text.trim()
+        } else {
+            "Durante o ${kind.labelPtBr.lowercase()}, o céu traz: $weather. Enquanto o tempo passa, chega até você um sinal inquietante: $worldCue. O que você faz?"
+        }
+
+        val now = System.currentTimeMillis()
+        val nextTurn = db.campaignDao().getLatestActiveTurnIndex(campaignId) + 1
+        val turnId = UUID.randomUUID().toString()
+        val bundle = CommittedTurnBundle(
+            campaignUpdated = campaign.copy(
+                worldTimeMinutes = campaign.worldTimeMinutes + advanceMinutes,
+                updatedAtEpochMs = now,
+            ),
+            turn = TurnEntity(
+                id = turnId,
+                campaignId = campaignId,
+                sessionId = session.id,
+                turnIndex = nextTurn,
+                playerAction = "[Intervalo: ${kind.labelPtBr}]",
+                narration = narrative,
+                structuredJson = "{}",
+                suggestionsJson = "[]",
+                providerId = (llmRes as? RouterOutcome.Success)?.response?.providerId ?: "LOCAL_SIM",
+                modelId = (llmRes as? RouterOutcome.Success)?.response?.modelId ?: "deterministic",
+                inputTokens = (llmRes as? RouterOutcome.Success)?.response?.promptTokens ?: 0,
+                outputTokens = (llmRes as? RouterOutcome.Success)?.response?.completionTokens ?: 0,
+                cachedTokens = 0,
+                latencyMs = (llmRes as? RouterOutcome.Success)?.response?.latencyMs ?: 1L,
+                isRewound = false,
+                createdAtEpochMs = now,
+            ),
+            events = listOf(
+                EventEntity(
+                    id = UUID.randomUUID().toString(),
+                    campaignId = campaignId,
+                    sessionId = session.id,
+                    turnId = turnId,
+                    turnIndex = nextTurn,
+                    eventType = "INTERVAL_SIMULATION",
+                    payloadJson = """{"kind":"${kind.name}","healed":$healedHp,"stressRelieved":$relievedStress,"minutes":$advanceMinutes}""",
+                    searchableText = "${kind.labelPtBr}: $weather. $worldCue",
+                    importance = 5,
+                    createdAtEpochMs = now,
+                )
+            ),
+            updatedPlayerCharacter = playerChar.copy(
+                hpCurrent = nextHp,
+                stressCurrent = nextStress,
+                updatedAtEpochMs = now,
+            ),
+            upsertedClocks = updatedClocks,
+        )
+
+        campaignRepository.commitTurnAtomically(bundle)
+
+        return Result.success(
+            IntervalSimulationResult(
+                narrative = narrative,
+                healedHp = healedHp,
+                relievedStress = relievedStress,
+                timeAdvanceMinutes = advanceMinutes,
+                worldCue = worldCue,
+                clocksAdvanced = advancedClockNames,
+            )
+        )
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/domain/orchestrator/IntervalSimulator.kt =====
+
+
+===== FILE: app/src/main/java/com/example/domain/orchestrator/MaintenanceCoordinator.kt =====
+package com.example.domain.orchestrator
+
+import com.example.data.db.GrimorioDatabase
+import com.example.data.db.entities.GameEntityRecord
+import com.example.data.db.entities.SummaryEntity
+import com.example.domain.context.TokenEstimator
+import com.example.domain.llm.LlmRequestPayload
+import com.example.domain.llm.ProviderRouter
+import com.example.domain.llm.RouterOutcome
+import com.example.domain.llm.TaskRole
+import com.squareup.moshi.JsonClass
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+@JsonClass(generateAdapter = true)
+data class ExtractedMaintenanceDto(
+    val summary: String = "",
+    val open_hooks: List<String> = emptyList(),
+    val entities: List<ExtractedEntityDto> = emptyList(),
+)
+
+@JsonClass(generateAdapter = true)
+data class ExtractedEntityDto(
+    val kind: String = "NPC",
+    val name: String = "",
+    val description: String = "",
+    val importance: Int = 5,
+)
+
+class MaintenanceCoordinator(
+    private val db: GrimorioDatabase,
+    private val providerRouter: ProviderRouter,
+    private val tokenEstimator: TokenEstimator,
+    private val moshi: Moshi,
+    private val coherenceAuditor: CoherenceAuditor? = null,
+    private val backgroundScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+) {
+    private val maintenanceAdapter = moshi.adapter(ExtractedMaintenanceDto::class.java)
+    private val stringListAdapter = moshi.adapter<List<String>>(
+        Types.newParameterizedType(List::class.java, String::class.java)
+    )
+
+    fun scheduleCompactionIfNeeded(
+        campaignId: String,
+        sessionId: String,
+        sceneEnded: Boolean,
+        sceneSummaryHint: String?,
+        currentTurnIndex: Int,
+    ) {
+        backgroundScope.launch {
+            runCompactionNow(campaignId, sessionId, sceneEnded, sceneSummaryHint, currentTurnIndex)
+        }
+    }
+
+    suspend fun runCompactionNow(
+        campaignId: String,
+        sessionId: String,
+        sceneEnded: Boolean,
+        sceneSummaryHint: String?,
+        currentTurnIndex: Int,
+    ) {
+        val recentTurns = db.campaignDao().getRecentActiveTurns(campaignId, 10)
+            .sortedBy { it.turnIndex }
+        if (recentTurns.isEmpty()) return
+
+        val fromTurn = recentTurns.first().turnIndex
+        val toTurn = recentTurns.last().turnIndex
+        val transcript = recentTurns.joinToString("\n") { t ->
+            "T${t.turnIndex} Jogador: ${t.playerAction}\nT${t.turnIndex} Mestre: ${t.narration.take(360)}"
+        }
+
+        val prompt = buildString {
+            appendLine("Resuma os turnos T$fromTurn..T$toTurn no modelo fixo (até 120 tokens):")
+            appendLine("Quem, onde, o que aconteceu, decisões, consequências, mudanças de relação e até 5 ganchos abertos.")
+            if (!sceneSummaryHint.isNullOrBlank()) {
+                appendLine("Dica de cena do mestre: $sceneSummaryHint")
+            }
+            appendLine()
+            appendLine("Responda APENAS JSON válido no formato:")
+            appendLine("""{"summary":"...","open_hooks":["..."],"entities":[{"kind":"NPC|LOCATION|FACTION|QUEST","name":"...","description":"...","importance":5}]}""")
+            appendLine()
+            appendLine(transcript)
+        }
+
+        val outcome = providerRouter.execute(campaignId, sessionId, null, TaskRole.SUMMARY) { _, _ ->
+            LlmRequestPayload(
+                taskRole = TaskRole.SUMMARY,
+                systemPromptPrefix = "Você é um arquivista conciso de RPG em português. Retorne apenas JSON válido.",
+                dynamicMemoryContext = "",
+                historyMessages = emptyList(),
+                userPrompt = prompt,
+                maxOutputTokens = 350,
+                temperature = 0.2,
+                preferJsonMode = true,
+            )
+        }
+
+        val extracted = if (outcome is RouterOutcome.Success) {
+            parseExtracted(outcome.response.text)
+        } else null
+
+        val summaryText = extracted?.summary?.takeIf { it.isNotBlank() }
+            ?: sceneSummaryHint?.takeIf { it.isNotBlank() }
+            ?: "Turnos $fromTurn-$toTurn: ${recentTurns.last().narration.take(180)}"
+        val hooks = extracted?.open_hooks?.filter { it.isNotBlank() }?.take(5).orEmpty()
+
+        val now = System.currentTimeMillis()
+        db.campaignDao().insertSummary(
+            SummaryEntity(
+                id = UUID.randomUUID().toString(),
+                campaignId = campaignId,
+                sessionId = sessionId,
+                tier = "SCENE",
+                fromTurnIndex = fromTurn,
+                toTurnIndex = toTurn,
+                content = summaryText,
+                openHooksJson = stringListAdapter.toJson(hooks),
+                tokenEstimate = tokenEstimator.estimate(summaryText),
+                createdAtEpochMs = now,
+            )
+        )
+
+        // Upsert newly discovered entities for FTS5 lorebook
+        val existingNames = db.worldDao().getEntities(campaignId).map { it.name.lowercase() }.toSet()
+        extracted?.entities.orEmpty()
+            .filter { it.name.isNotBlank() && it.name.lowercase() !in existingNames }
+            .forEach { ent ->
+                db.worldDao().upsertEntity(
+                    GameEntityRecord(
+                        id = UUID.randomUUID().toString(),
+                        campaignId = campaignId,
+                        kind = ent.kind.uppercase().ifBlank { "NPC" },
+                        name = ent.name.trim(),
+                        aliasesJson = "[]",
+                        tagsJson = "[]",
+                        cardJson = ent.description.trim(),
+                        isAlive = true,
+                        isPinned = false,
+                        importance = ent.importance.coerceIn(1, 10),
+                        lastSeenTurnIndex = currentTurnIndex,
+                        updatedAtEpochMs = now,
+                    )
+                )
+            }
+
+        // Promote to SESSION summary every 3 scene summaries
+        val scenes = db.campaignDao().getLatestSummariesByTier(campaignId, "SCENE", 6)
+        if (sceneEnded && scenes.size >= 3) {
+            val combined = scenes.take(3).reversed().joinToString(" ") { it.content }.take(900)
+            db.campaignDao().insertSummary(
+                SummaryEntity(
+                    id = UUID.randomUUID().toString(),
+                    campaignId = campaignId,
+                    sessionId = sessionId,
+                    tier = "SESSION",
+                    fromTurnIndex = scenes.take(3).minOf { it.fromTurnIndex },
+                    toTurnIndex = scenes.take(3).maxOf { it.toTurnIndex },
+                    content = combined,
+                    openHooksJson = stringListAdapter.toJson(hooks),
+                    tokenEstimate = tokenEstimator.estimate(combined),
+                    createdAtEpochMs = now,
+                )
+            )
+        }
+
+        // Background coherence audit at scene end or every 10 turns
+        if (coherenceAuditor != null && (sceneEnded || currentTurnIndex % 10 == 0)) {
+            try {
+                coherenceAuditor.runAudit(campaignId, useAiIfAvailable = true)
+            } catch (_: Throwable) {
+                // Non-fatal background audit
+            }
+        }
+    }
+
+    suspend fun buildAnteriormenteRecap(campaignId: String): String {
+        val campaign = db.campaignDao().getCampaign(campaignId) ?: return ""
+        val sessionSummaries = db.campaignDao().getLatestSummariesByTier(campaignId, "SESSION", 1)
+        val sceneSummaries = db.campaignDao().getLatestSummariesByTier(campaignId, "SCENE", 2)
+        val recentTurns = db.campaignDao().getRecentActiveTurns(campaignId, 2).sortedBy { it.turnIndex }
+
+        if (sessionSummaries.isEmpty() && sceneSummaries.isEmpty() && recentTurns.isEmpty()) {
+            return "Sua jornada em \"${campaign.title}\" está prestes a começar em ${campaign.currentLocationName}."
+        }
+
+        return buildString {
+            appendLine("Anteriormente em ${campaign.title}...")
+            sessionSummaries.firstOrNull()?.let {
+                appendLine()
+                appendLine(it.content)
+            }
+            if (sceneSummaries.isNotEmpty()) {
+                appendLine()
+                sceneSummaries.reversed().forEach { appendLine("• ${it.content}") }
+            } else if (recentTurns.isNotEmpty()) {
+                appendLine()
+                recentTurns.forEach { appendLine("• T${it.turnIndex}: ${it.narration.take(180)}...") }
+            }
+        }.trim()
+    }
+
+    private fun parseExtracted(raw: String): ExtractedMaintenanceDto? {
+        val cleaned = raw.trim()
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+        return try {
+            maintenanceAdapter.fromJson(cleaned)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/domain/orchestrator/MaintenanceCoordinator.kt =====
+
+
+===== FILE: app/src/main/java/com/example/domain/orchestrator/SessionZeroManager.kt =====
+package com.example.domain.orchestrator
+
+import com.example.data.db.GrimorioDatabase
+import com.example.data.db.entities.CampaignEntity
+import com.example.data.db.entities.CharacterEntity
+import com.example.data.db.entities.ClockEntity
+import com.example.data.db.entities.FactEntity
+import com.example.data.db.entities.GameEntityRecord
+import com.example.data.db.entities.InventoryItemEntity
+import com.example.data.db.entities.TurnEntity
+import com.example.data.repository.CampaignRepository
+import com.example.domain.llm.LlmRequestPayload
+import com.example.domain.llm.ProviderRouter
+import com.example.domain.llm.RouterOutcome
+import com.example.domain.llm.TaskRole
+import com.example.domain.rules.DefaultRulesets
+import com.example.domain.rules.RuleModuleFlag
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
+import java.util.UUID
+
+data class SessionZeroConfig(
+    val campaignTitle: String,
+    val genreTone: String,
+    val settingPremise: String,
+    val lethalityLevel: String = "STANDARD",
+    val playStyle: String = "BALANCED",
+    val linesAndVeils: List<String> = emptyList(),
+    val aiCompanionsEnabled: Boolean = false,
+    val enabledRuleModules: Set<String> = setOf(
+        RuleModuleFlag.CLASSIC_D20.id,
+        RuleModuleFlag.WOUNDS.id,
+        RuleModuleFlag.STRESS.id,
+    ),
+    val characterName: String,
+    val characterArchetype: String,
+    val startingLocationName: String = "Estalagem da Bruma",
+    val companionName: String? = null,
+)
+
+class SessionZeroManager(
+    private val db: GrimorioDatabase,
+    private val campaignRepository: CampaignRepository,
+    private val providerRouter: ProviderRouter,
+    private val moshi: Moshi,
+) {
+    private val stringListAdapter = moshi.adapter<List<String>>(
+        Types.newParameterizedType(List::class.java, String::class.java)
+    )
+    private val stringIntMapAdapter = moshi.adapter<Map<String, Int>>(
+        Types.newParameterizedType(Map::class.java, String::class.java, Integer::class.javaObjectType)
+    )
+
+    suspend fun createCampaignFromSessionZero(config: SessionZeroConfig): String {
+        campaignRepository.ensureBuiltInRulesetSeeded()
+        val now = System.currentTimeMillis()
+        val campaignId = UUID.randomUUID().toString()
+        val startLocationId = UUID.randomUUID().toString()
+
+        val biblePrompt = """
+            Sessão Zero concluída pelo jogador. Crie a abertura curta da campanha em pt-BR (máx 180 palavras):
+            Título: ${config.campaignTitle}
+            Gênero/Tom: ${config.genreTone}
+            Premissa: ${config.settingPremise}
+            Protagonista: ${config.characterName} (${config.characterArchetype})
+            Local inicial: ${config.startingLocationName}
+            Letalidade: ${config.lethalityLevel} | Estilo: ${config.playStyle}
+            Linhas e Véus: ${config.linesAndVeils.joinToString(", ").ifBlank { "Padrão seguro" }}
+            Companheiro IA: ${if (config.aiCompanionsEnabled) config.companionName ?: "Aliado tático" else "Solo puro"}
+            Apresente a cena inicial na 2ª pessoa do presente com um gancho imediato e termine com "O que você faz?".
+        """.trimIndent()
+
+        val openingRes = providerRouter.execute(campaignId, null, null, TaskRole.SESSION_ZERO) { _, _ ->
+            LlmRequestPayload(
+                taskRole = TaskRole.SESSION_ZERO,
+                systemPromptPrefix = "Você é um Mestre de RPG conduzindo a cena de abertura após a Sessão Zero.",
+                dynamicMemoryContext = "",
+                historyMessages = emptyList(),
+                userPrompt = biblePrompt,
+                maxOutputTokens = 450,
+                temperature = 0.8,
+            )
+        }
+
+        val openingNarration = if (openingRes is RouterOutcome.Success) {
+            openingRes.response.text.trim()
+        } else {
+            "A chuva fina tamborila nos telhados de ${config.startingLocationName}. Como ${config.characterArchetype}, você sente o peso do destino sobre os ombros diante da crise que assola ${config.settingPremise.ifBlank { "estas terras" }}. Um mensageiro apressado cruza o salão e deixa cair um selo quebrado perto de suas botas. O que você faz?"
+        }
+
+        val campaignBible = buildString {
+            appendLine("Premissa: ${config.settingPremise.ifBlank { config.genreTone }}")
+            appendLine("Protagonista: ${config.characterName}, ${config.characterArchetype}.")
+            if (config.aiCompanionsEnabled) {
+                appendLine("Companheiro IA ativo: ${config.companionName ?: "Vesper"}.")
+            }
+        }.trim()
+
+        val campaign = CampaignEntity(
+            id = campaignId,
+            title = config.campaignTitle.ifBlank { "Crônica Sem Nome" },
+            genreTone = config.genreTone.ifBlank { "Fantasia Sombria" },
+            settingDescription = config.settingPremise,
+            campaignBible = campaignBible,
+            styleGuide = "Segunda pessoa, tempo presente, parágrafos curtos, fail forward, sem trilhos obrigatórios.",
+            lethalityLevel = config.lethalityLevel,
+            playStyle = config.playStyle,
+            linesAndVeilsJson = stringListAdapter.toJson(config.linesAndVeils),
+            aiCompanionsEnabled = config.aiCompanionsEnabled,
+            rulesetPackId = DefaultRulesets.HYBRID_D20_ID,
+            enabledRuleModulesJson = stringListAdapter.toJson(config.enabledRuleModules.toList()),
+            currentLocationId = startLocationId,
+            currentLocationName = config.startingLocationName,
+            worldTimeMinutes = 480L,
+            lastProviderId = (openingRes as? RouterOutcome.Success)?.response?.providerId,
+            lastModelId = (openingRes as? RouterOutcome.Success)?.response?.modelId,
+            sessionZeroCompleted = true,
+            createdAtEpochMs = now,
+            updatedAtEpochMs = now,
+        )
+        db.campaignDao().upsertCampaign(campaign)
+
+        val session = campaignRepository.createInitialSession(campaignId, 1, "Sessão 1 — Abertura")
+
+        val playerCharId = UUID.randomUUID().toString()
+        val defaultAttrs = mapOf("FOR" to 12, "DES" to 14, "CON" to 13, "INT" to 11, "SAB" to 12, "CAR" to 10)
+        db.characterDao().upsertCharacter(
+            CharacterEntity(
+                id = playerCharId,
+                campaignId = campaignId,
+                name = config.characterName.ifBlank { "Andarilho" },
+                isPlayer = true,
+                archetypeOrClass = config.characterArchetype.ifBlank { "Aventureiro" },
+                level = 1,
+                hpCurrent = 20,
+                hpMax = 20,
+                defenseAc = 12,
+                stressCurrent = 0,
+                stressMax = 10,
+                woundsJson = "[]",
+                attributesJson = stringIntMapAdapter.toJson(defaultAttrs),
+                skillsJson = stringListAdapter.toJson(listOf("percepcao", "atletismo", "furtividade")),
+                conditionsJson = "[]",
+                gold = 25,
+                maxCarryWeight = 60.0,
+                notes = "",
+                updatedAtEpochMs = now,
+            )
+        )
+
+        // Starting inventory items
+        db.characterDao().upsertInventoryItem(
+            InventoryItemEntity(
+                id = UUID.randomUUID().toString(),
+                campaignId = campaignId,
+                ownerCharacterId = playerCharId,
+                name = "Mochila de Viagem e Tochas",
+                description = "Equipamento básico de exploração",
+                quantity = 1,
+                unitWeight = 3.0,
+                isEquipped = false,
+                tagsJson = "[\"suprimento\"]",
+                updatedAtEpochMs = now,
+            )
+        )
+        db.characterDao().upsertInventoryItem(
+            InventoryItemEntity(
+                id = UUID.randomUUID().toString(),
+                campaignId = campaignId,
+                ownerCharacterId = playerCharId,
+                name = "Lâmina Curta",
+                description = "Arma leve de aço gasto",
+                quantity = 1,
+                unitWeight = 1.5,
+                isEquipped = true,
+                tagsJson = "[\"arma\"]",
+                updatedAtEpochMs = now,
+            )
+        )
+
+        if (config.aiCompanionsEnabled) {
+            val compName = config.companionName?.takeIf { it.isNotBlank() } ?: "Vesper"
+            db.characterDao().upsertCharacter(
+                CharacterEntity(
+                    id = UUID.randomUUID().toString(),
+                    campaignId = campaignId,
+                    name = compName,
+                    isPlayer = false,
+                    archetypeOrClass = "Companheiro IA",
+                    level = 1,
+                    hpCurrent = 16,
+                    hpMax = 16,
+                    defenseAc = 12,
+                    stressCurrent = 0,
+                    stressMax = 10,
+                    woundsJson = "[]",
+                    attributesJson = stringIntMapAdapter.toJson(defaultAttrs),
+                    skillsJson = stringListAdapter.toJson(listOf("investigacao", "intuicao")),
+                    conditionsJson = "[]",
+                    gold = 10,
+                    maxCarryWeight = 50.0,
+                    notes = "Controlado de forma autônoma pelo Mestre.",
+                    updatedAtEpochMs = now,
+                )
+            )
+        }
+
+        // Starting location & initial world clock
+        db.worldDao().upsertEntity(
+            GameEntityRecord(
+                id = startLocationId,
+                campaignId = campaignId,
+                kind = "LOCATION",
+                name = config.startingLocationName,
+                aliasesJson = "[]",
+                tagsJson = "[\"inicio\"]",
+                cardJson = "Ponto de partida da campanha ${config.campaignTitle}.",
+                isAlive = true,
+                isPinned = true,
+                importance = 8,
+                lastSeenTurnIndex = 1,
+                updatedAtEpochMs = now,
+            )
+        )
+        db.worldDao().upsertClock(
+            ClockEntity(
+                id = UUID.randomUUID().toString(),
+                campaignId = campaignId,
+                title = "Ameaça Iminente",
+                description = "O relógio oculto da primeira facção adversária começa a correr.",
+                factionOrSource = "Forças da Sombra",
+                currentSegments = 1,
+                maxSegments = 6,
+                visibility = "PLAYER_KNOWN",
+                status = "ACTIVE",
+                updatedAtEpochMs = now,
+            )
+        )
+        db.worldDao().upsertFacts(
+            listOf(
+                FactEntity(
+                    id = UUID.randomUUID().toString(),
+                    campaignId = campaignId,
+                    subject = config.characterName.ifBlank { "Andarilho" },
+                    predicate = "local",
+                    objectValue = config.startingLocationName,
+                    importance = 8,
+                    visibility = "PLAYER_KNOWN",
+                    knownByJson = "[\"ALL\"]",
+                    originTurnIndex = 1,
+                    createdAtEpochMs = now,
+                )
+            )
+        )
+
+        db.campaignDao().insertTurn(
+            TurnEntity(
+                id = UUID.randomUUID().toString(),
+                campaignId = campaignId,
+                sessionId = session.id,
+                turnIndex = 1,
+                playerAction = "[Sessão Zero — Início da Crônica]",
+                narration = openingNarration,
+                structuredJson = "{}",
+                suggestionsJson = stringListAdapter.toJson(
+                    listOf("Examinar o ambiente", "Conversar com alguém próximo", "Seguir uma pista inicial")
+                ),
+                providerId = (openingRes as? RouterOutcome.Success)?.response?.providerId ?: "OFFLINE_SEED",
+                modelId = (openingRes as? RouterOutcome.Success)?.response?.modelId ?: "session-zero",
+                inputTokens = (openingRes as? RouterOutcome.Success)?.response?.promptTokens ?: 0,
+                outputTokens = (openingRes as? RouterOutcome.Success)?.response?.completionTokens ?: 0,
+                cachedTokens = 0,
+                latencyMs = (openingRes as? RouterOutcome.Success)?.response?.latencyMs ?: 1L,
+                isRewound = false,
+                createdAtEpochMs = now,
+            )
+        )
+
+        return campaignId
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/domain/orchestrator/SessionZeroManager.kt =====

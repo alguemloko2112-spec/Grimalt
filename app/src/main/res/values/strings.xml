@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Grimório IA</string>
+    <string name="tab_mesa">Mesa</string>
+    <string name="tab_ficha">Ficha</string>
+    <string name="tab_mochila">Mochila</string>
+    <string name="tab_mundo">Mundo</string>
+    <string name="tab_mais">Mais</string>
+    <string name="new_campaign_cta">Nova Crônica (Sessão Zero)</string>
+    <string name="quick_demo_cta">Início Rápido (Masmorra Cinzenta)</string>
+    <string name="import_ruleset_cta">Importar Regras (JSON)</string>
+    <string name="action_placeholder">Descreva o que você faz… (/rolar, /oraculo, /regra)</string>
+    <string name="send_action_desc">Enviar ação ao Mestre</string>
+    <string name="open_dice_tray_desc">Abrir bandeja de dados</string>
+    <string name="open_oracle_desc">Abrir Oráculo e Tabelas</string>
+    <string name="open_combat_desc">Abrir Rastreador de Combate</string>
+    <string name="open_interval_desc">Passar tempo ou descansar</string>
+    <string name="hero_banner_desc">Ilustração de grimório arcano com dados poliédricos sob luz de vela</string>
+</resources>

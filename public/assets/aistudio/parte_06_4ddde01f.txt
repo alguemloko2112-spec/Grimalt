@@ -1,0 +1,1994 @@
+[PARTE 6 DE 10 - projeto Grimorio]
+
+===== FILE: app/src/main/java/com/example/ui/GrimorioApp.kt =====
+package com.example.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.LibraryBooks
+import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
+import androidx.compose.material.icons.filled.AutoStories
+import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.AutoStories
+import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.domain.orchestrator.IntervalKind
+import com.example.ui.components.CombatTrackerSheet
+import com.example.ui.components.DiceTraySheet
+import com.example.ui.components.GrimorioCard
+import com.example.ui.components.OracleAndTablesSheet
+import com.example.ui.components.SectionHeader
+import com.example.ui.screens.CampanhasScreen
+import com.example.ui.screens.ConfigScreen
+import com.example.ui.screens.FichaScreen
+import com.example.ui.screens.MesaScreen
+import com.example.ui.screens.MundoScreen
+import com.example.ui.screens.SessionZeroWizard
+
+@Composable
+fun GrimorioApp(
+    viewModel: GrimorioViewModel,
+    modifier: Modifier = Modifier,
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(state.snackbarMessage) {
+        val msg = state.snackbarMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearSnackbar()
+        }
+    }
+
+    if (state.sessionZeroOpen) {
+        SessionZeroWizard(
+            isBusy = state.isProcessingTurn,
+            onDismiss = { viewModel.setSessionZeroOpen(false) },
+            onCreateCampaign = { viewModel.createCampaignFromSessionZero(it) },
+        )
+        return
+    }
+
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val useRail = maxWidth >= 600.dp
+
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            contentWindowInsets = WindowInsets.safeDrawing,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            bottomBar = {
+                if (!useRail) {
+                    NavigationBar(windowInsets = WindowInsets.navigationBars) {
+                        GrimorioTab.entries.forEach { tab ->
+                            val selected = state.selectedTab == tab
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { viewModel.selectTab(tab) },
+                                icon = {
+                                    Icon(
+                                        imageVector = tabIcon(tab, selected),
+                                        contentDescription = tab.labelPtBr,
+                                    )
+                                },
+                                label = { Text(tab.labelPtBr, maxLines = 1) },
+                                modifier = Modifier.testTag("nav_tab_${tab.route}"),
+                            )
+                        }
+                    }
+                }
+            },
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
+                if (useRail) {
+                    NavigationRail {
+                        Spacer(Modifier.height(12.dp))
+                        GrimorioTab.entries.forEach { tab ->
+                            val selected = state.selectedTab == tab
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { viewModel.selectTab(tab) },
+                                icon = {
+                                    Icon(
+                                        imageVector = tabIcon(tab, selected),
+                                        contentDescription = tab.labelPtBr,
+                                    )
+                                },
+                                label = { Text(tab.labelPtBr) },
+                                modifier = Modifier.testTag("nav_tab_${tab.route}"),
+                            )
+                        }
+                    }
+                }
+
+                Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                    when (state.selectedTab) {
+                        GrimorioTab.MESA -> MesaScreen(
+                            state = state,
+                            onSendAction = { viewModel.submitPlayerAction(it) },
+                            onRetryPendingAction = { viewModel.retryPendingAction() },
+                            onDismissPendingAction = { viewModel.dismissPendingAction() },
+                            onClearError = { viewModel.clearBannerError() },
+                            onOpenDiceTray = { viewModel.setDiceTrayOpen(true) },
+                            onOpenOracle = { viewModel.setOracleSheetOpen(true) },
+                            onOpenCombat = { viewModel.setCombatSheetOpen(true) },
+                            onOpenInterval = { viewModel.setIntervalSheetOpen(true) },
+                            onUndoLastTurn = { viewModel.undoLastTurn() },
+                            onRegenerateLastTurn = { viewModel.regenerateLastTurnKeepingRolls() },
+                            onRewindToTurn = { viewModel.rewindToTurn(it) },
+                            onClearOracleNote = { viewModel.clearInjectedOracleNote() },
+                            onOpenSessionZero = { viewModel.setSessionZeroOpen(true) },
+                            onCreateQuickDemo = { viewModel.createQuickDemoCampaign() },
+                            onNavigateToConfig = { viewModel.selectTab(GrimorioTab.CONFIG) },
+                            onRunCoherenceAudit = { viewModel.runCoherenceAuditNow() },
+                            onDismissAuditIssues = { viewModel.dismissAuditIssues() },
+                            onCloseSessionAndBackup = { viewModel.closeSessionAndAutoBackup() },
+                            onOpenGuide = { viewModel.openGuide() },
+                        )
+
+                        GrimorioTab.FICHA -> FichaScreen(
+                            state = state,
+                            onRollCheck = { stat, skill, label -> viewModel.rollAttributeOrSkillCheck(stat, skill, label) },
+                            onAdjustHp = { viewModel.adjustPlayerHp(it) },
+                            onAdjustStress = { viewModel.adjustPlayerStress(it) },
+                            onAdjustGold = { viewModel.adjustPlayerGold(it) },
+                            onAddItem = { n, d, q, w -> viewModel.addInventoryItem(n, d, q, w) },
+                            onToggleEquip = { viewModel.toggleEquipItem(it) },
+                            onAdjustItemQty = { item, delta -> viewModel.adjustItemQty(item, delta) },
+                        )
+
+                        GrimorioTab.MUNDO -> MundoScreen(
+                            state = state,
+                            onTogglePinEntity = { viewModel.togglePinEntity(it) },
+                            onSaveNote = { ex, t, c, p -> viewModel.savePlayerNote(ex, t, c, p) },
+                            onDeleteNote = { viewModel.deletePlayerNote(it) },
+                        )
+
+                        GrimorioTab.CAMPANHAS -> CampanhasScreen(
+                            state = state,
+                            onOpenSessionZero = { viewModel.setSessionZeroOpen(true) },
+                            onCreateQuickDemo = { viewModel.createQuickDemoCampaign() },
+                            onOpenCampaignWithRecap = { viewModel.openCampaign(it, showRecap = true) },
+                            onOpenCampaignDirect = { viewModel.openCampaign(it, showRecap = false) },
+                            onImportCampaignJson = { viewModel.importCampaignJson(it) },
+                            onExportCampaignJson = { cid, onReady -> viewModel.exportCampaignJson(cid, onReady) },
+                            onExportCampaignMarkdown = { cid, onReady -> viewModel.exportCampaignMarkdown(cid, onReady) },
+                            onCloseSessionAndBackup = { viewModel.closeSessionAndAutoBackup() },
+                            onNotifyFileSaved = { viewModel.notifyFileSaved(it) },
+                        )
+
+                        GrimorioTab.CONFIG -> ConfigScreen(
+                            state = state,
+                            onSaveProviderKey = { t, l, u, local, key, m, np, mp ->
+                                viewModel.saveProviderKey(t, l, u, local, key, m, np, mp)
+                            },
+                            onToggleProviderKey = { id, en -> viewModel.toggleProviderKey(id, en) },
+                            onDeleteProviderKey = { viewModel.deleteProviderKey(it) },
+                            onBumpKeyPriority = { key, nd, md -> viewModel.bumpKeyPriority(key, nd, md) },
+                            onUpdateCostTier = { viewModel.updateCostTier(it) },
+                            onUpdateWordLimit = { viewModel.updateWordLimit(it) },
+                            onToggleRuleModule = { viewModel.toggleRuleModule(it) },
+                            onActivateRulesetPack = { viewModel.activateRulesetPack(it) },
+                            onImportRulesetJson = { viewModel.importRulesetJson(it) },
+                            onUpdateAutoRoll = { viewModel.updateAutoRoll(it) },
+                            onUpdateAccessibility = { fs, hc, hap -> viewModel.updateAccessibility(fs, hc, hap) },
+                            onSelectSubTab = { viewModel.selectConfigSubTab(it) },
+                            onNavigateToCampaigns = { viewModel.selectTab(GrimorioTab.CAMPANHAS) },
+                            onUpdateKeyModel = { keyId, newModel -> viewModel.updateProviderKeyModel(keyId, newModel) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (state.diceTrayOpen) {
+        DiceTraySheet(
+            pendingSession = state.pendingRollSession,
+            pendingResolvedRolls = state.pendingResolvedRolls,
+            manualDisplay = state.manualRollDisplay,
+            hapticsEnabled = state.preferences.hapticsEnabled,
+            onRollPending = { viewModel.rollPendingDiceLocally() },
+            onConfirmPendingToMaster = { viewModel.confirmPendingRollsToMaster() },
+            onRollManual = { expr, adv -> viewModel.rollManualDice(expr, adv) },
+            onDismiss = { viewModel.setDiceTrayOpen(false) },
+        )
+    }
+
+    if (state.oracleSheetOpen) {
+        OracleAndTablesSheet(
+            lastOracleResult = state.lastOracleResult,
+            lastTableDraw = state.lastTableDraw,
+            onConsultOracle = { q, l -> viewModel.consultOracle(q, l) },
+            onDrawTable = { cat, cul -> viewModel.drawRandomTable(cat, cul) },
+            onInjectIntoNextTurn = { viewModel.injectOracleCue(it) },
+            onDismiss = { viewModel.setOracleSheetOpen(false) },
+        )
+    }
+
+    if (state.combatSheetOpen) {
+        CombatTrackerSheet(
+            combatState = state.combatState,
+            onStartCombatWithParty = { viewModel.startCombatWithParty() },
+            onAddCombatant = { n, a, h, ac, init -> viewModel.addCombatant(n, a, h, ac, init) },
+            onNextTurn = { viewModel.nextCombatTurn() },
+            onAdjustHp = { id, delta -> viewModel.adjustCombatantHp(id, delta) },
+            onEndCombat = { viewModel.endCombat() },
+            onDismiss = { viewModel.setCombatSheetOpen(false) },
+        )
+    }
+
+    if (state.intervalSheetOpen) {
+        IntervalSheet(
+            onSelectInterval = { viewModel.runInterval(it) },
+            onDismiss = { viewModel.setIntervalSheetOpen(false) },
+        )
+    }
+
+    if (state.showAnteriormenteDialog) {
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissAnteriormenteDialog() },
+            title = { Text("Anteriormente...", color = MaterialTheme.colorScheme.primary) },
+            text = {
+                Text(
+                    text = state.anteriormenteRecap,
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+            },
+            confirmButton = {
+                Button(onClick = { viewModel.dismissAnteriormenteDialog() }) {
+                    Text("Retomar Sessão")
+                }
+            },
+        )
+    }
+
+    state.sessionCloseSummary?.let { summary ->
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissSessionCloseSummary() },
+            title = {
+                Text(
+                    "Sessão ${summary.closedSessionNumber} Encerrada",
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "${summary.totalTurns} turnos ativos salvos • Próxima sessão aberta: Sessão ${summary.nextSessionNumber}.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    summary.backupFileName?.let { fileName ->
+                        Text(
+                            text = "Backup automático salvo: $fileName",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.secondary,
+                        )
+                    }
+                    if (summary.recapText.isNotBlank()) {
+                        Text(
+                            text = summary.recapText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { viewModel.dismissSessionCloseSummary() }) {
+                    Text("Concluir")
+                }
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun IntervalSheet(
+    onSelectInterval: (IntervalKind) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SectionHeader("Simular Passagem de Tempo", icon = Icons.Filled.Bedtime)
+            Text(
+                text = "Descansos recuperam PV e estresse conforme o conjunto de regras; viagens e pausas longas avançam o relógio do mundo.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            IntervalKind.entries.forEach { kind ->
+                GrimorioCard {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(kind.labelPtBr, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.secondary)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedButton(onClick = { onSelectInterval(kind) }) {
+                            Text("Executar")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun tabIcon(tab: GrimorioTab, selected: Boolean): ImageVector = when (tab) {
+    GrimorioTab.MESA -> if (selected) Icons.Filled.AutoStories else Icons.Outlined.AutoStories
+    GrimorioTab.FICHA -> if (selected) Icons.Filled.Person else Icons.Outlined.Person
+    GrimorioTab.MUNDO -> if (selected) Icons.Filled.Explore else Icons.Outlined.Explore
+    GrimorioTab.CAMPANHAS -> if (selected) Icons.AutoMirrored.Filled.LibraryBooks else Icons.AutoMirrored.Outlined.LibraryBooks
+    GrimorioTab.CONFIG -> if (selected) Icons.Filled.Settings else Icons.Outlined.Settings
+}
+
+===== END FILE: app/src/main/java/com/example/ui/GrimorioApp.kt =====
+
+
+===== FILE: app/src/main/java/com/example/ui/GrimorioUiState.kt =====
+package com.example.ui
+
+import com.example.data.db.entities.CampaignEntity
+import com.example.data.db.entities.CharacterEntity
+import com.example.data.db.entities.ClockEntity
+import com.example.data.db.entities.FactEntity
+import com.example.data.db.entities.GameEntityRecord
+import com.example.data.db.entities.InventoryItemEntity
+import com.example.data.db.entities.LlmCallLogEntity
+import com.example.data.db.entities.PlayerNoteEntity
+import com.example.data.db.entities.ProviderKeyEntity
+import com.example.data.db.entities.RelationEntity
+import com.example.data.db.entities.RollLogEntity
+import com.example.data.db.entities.RulesetPackEntity
+import com.example.data.db.entities.SummaryEntity
+import com.example.data.db.entities.TurnEntity
+import com.example.data.backup.SessionCloseSummary
+import com.example.data.prefs.UserPreferences
+import com.example.domain.orchestrator.AuditIssueDto
+import com.example.domain.orchestrator.IntervalSimulationResult
+import com.example.domain.orchestrator.PendingRollSession
+import com.example.domain.orchestrator.ResolvedRollEntry
+import com.example.domain.random.OracleResult
+import com.example.domain.random.TableDrawResult
+import com.example.domain.rules.CharacterSheetState
+import com.example.domain.rules.CombatTrackerState
+import com.example.domain.rules.DefaultRulesets
+import com.example.domain.rules.EncumbranceReport
+import com.example.domain.rules.RulesetPack
+
+enum class GrimorioTab(val route: String, val labelPtBr: String) {
+    MESA("mesa", "Mesa"),
+    FICHA("ficha", "Ficha"),
+    MUNDO("mundo", "Mundo"),
+    CAMPANHAS("campanhas", "Campanhas"),
+    CONFIG("config", "Config"),
+}
+
+data class UiManualRollDisplay(
+    val title: String,
+    val expression: String,
+    val diceValues: List<Int>,
+    val modifier: Int,
+    val total: Int,
+    val dc: Int?,
+    val success: Boolean?,
+    val isCrit20: Boolean,
+    val isCrit1: Boolean,
+    val rollCountToken: Long,
+)
+
+data class GrimorioUiState(
+    val selectedTab: GrimorioTab = GrimorioTab.MESA,
+    val configSubTab: Int = 0,
+    val preferences: UserPreferences = UserPreferences(),
+    val campaigns: List<CampaignEntity> = emptyList(),
+    val activeCampaign: CampaignEntity? = null,
+    val turns: List<TurnEntity> = emptyList(),
+    val suggestions: List<String> = emptyList(),
+    val playerCharacter: CharacterEntity? = null,
+    val playerSheet: CharacterSheetState? = null,
+    val aiCompanion: CharacterEntity? = null,
+    val inventory: List<InventoryItemEntity> = emptyList(),
+    val encumbrance: EncumbranceReport? = null,
+    val activeRuleset: RulesetPack? = null,
+    val enabledRuleModules: Set<String> = emptySet(),
+    val playerKnownFacts: List<FactEntity> = emptyList(),
+    val summaries: List<SummaryEntity> = emptyList(),
+    val entities: List<GameEntityRecord> = emptyList(),
+    val relations: List<RelationEntity> = emptyList(),
+    val clocks: List<ClockEntity> = emptyList(),
+    val playerNotes: List<PlayerNoteEntity> = emptyList(),
+    val rollLogs: List<RollLogEntity> = emptyList(),
+    val combatState: CombatTrackerState = CombatTrackerState(false, 1, 0, emptyList()),
+    val providerKeys: List<ProviderKeyEntity> = emptyList(),
+    val callLogs: List<LlmCallLogEntity> = emptyList(),
+    val rulesetPacks: List<RulesetPackEntity> = emptyList(),
+    val isProcessingTurn: Boolean = false,
+    val streamingNarration: String = "",
+    val pendingRollSession: PendingRollSession? = null,
+    val pendingResolvedRolls: List<ResolvedRollEntry> = emptyList(),
+    val diceTrayOpen: Boolean = false,
+    val manualRollDisplay: UiManualRollDisplay? = null,
+    val oracleSheetOpen: Boolean = false,
+    val lastOracleResult: OracleResult? = null,
+    val lastTableDraw: TableDrawResult? = null,
+    val tableRecentlyUsed: Map<String, List<String>> = emptyMap(),
+    val injectedOracleNote: String? = null,
+    val combatSheetOpen: Boolean = false,
+    val intervalSheetOpen: Boolean = false,
+    val lastIntervalResult: IntervalSimulationResult? = null,
+    val sessionZeroOpen: Boolean = false,
+    val showAnteriormenteDialog: Boolean = false,
+    val anteriormenteRecap: String = "",
+    val auditIssues: List<AuditIssueDto> = emptyList(),
+    val sessionCloseSummary: SessionCloseSummary? = null,
+    val warnings: List<String> = emptyList(),
+    val bannerError: String? = null,
+    val spendingCapReached: Boolean = false,
+    val snackbarMessage: String? = null,
+) {
+    val activeRulesetId: String
+        get() = activeCampaign?.rulesetPackId ?: DefaultRulesets.HYBRID_D20_ID
+}
+
+===== END FILE: app/src/main/java/com/example/ui/GrimorioUiState.kt =====
+
+
+===== FILE: app/src/main/java/com/example/ui/GrimorioViewModel.kt =====
+package com.example.ui
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.data.db.entities.CampaignEntity
+import com.example.data.db.entities.CharacterEntity
+import com.example.data.db.entities.ClockEntity
+import com.example.data.db.entities.CombatStateEntity
+import com.example.data.db.entities.FactEntity
+import com.example.data.db.entities.GameEntityRecord
+import com.example.data.db.entities.InventoryItemEntity
+import com.example.data.db.entities.LlmCallLogEntity
+import com.example.data.db.entities.PlayerNoteEntity
+import com.example.data.db.entities.ProviderKeyEntity
+import com.example.data.db.entities.RelationEntity
+import com.example.data.db.entities.RollLogEntity
+import com.example.data.db.entities.RulesetPackEntity
+import com.example.data.db.entities.SummaryEntity
+import com.example.data.db.entities.TurnEntity
+import com.example.data.backup.SessionCloseSummary
+import com.example.data.prefs.CostTier
+import com.example.data.prefs.UserPreferences
+import com.example.di.AppContainer
+import com.example.domain.dice.AdvantageMode
+import com.example.domain.llm.ProviderType
+import com.example.domain.orchestrator.AuditIssueDto
+import com.example.domain.orchestrator.IntervalKind
+import com.example.domain.orchestrator.IntervalSimulationResult
+import com.example.domain.orchestrator.PendingRollSession
+import com.example.domain.orchestrator.ResolvedRollEntry
+import com.example.domain.orchestrator.SessionZeroConfig
+import com.example.domain.orchestrator.TurnStepResult
+import com.example.domain.random.OracleLikelihood
+import com.example.domain.random.OracleResult
+import com.example.domain.random.RandomTableCategory
+import com.example.domain.random.RandomTablesAndOracle
+import com.example.domain.random.TableDrawResult
+import com.example.domain.rules.CombatTrackerState
+import com.example.domain.rules.CombatantEntry
+import com.example.domain.rules.InventoryEntry
+import com.example.domain.rules.RuleModuleFlag
+import com.example.domain.rules.RulesEngine
+import com.example.domain.rules.RulesetLoadResult
+import com.squareup.moshi.Types
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+private data class CampaignWorldSlice(
+    val campaign: CampaignEntity? = null,
+    val turns: List<TurnEntity> = emptyList(),
+    val facts: List<FactEntity> = emptyList(),
+    val summaries: List<SummaryEntity> = emptyList(),
+    val entities: List<GameEntityRecord> = emptyList(),
+    val clocks: List<ClockEntity> = emptyList(),
+    val relations: List<RelationEntity> = emptyList(),
+    val notes: List<PlayerNoteEntity> = emptyList(),
+)
+
+private data class CampaignCharacterSlice(
+    val characters: List<CharacterEntity> = emptyList(),
+    val inventory: List<InventoryItemEntity> = emptyList(),
+    val rollLogs: List<RollLogEntity> = emptyList(),
+    val combatEntity: CombatStateEntity? = null,
+)
+
+private data class GlobalSlice(
+    val prefs: UserPreferences = UserPreferences(),
+    val campaigns: List<CampaignEntity> = emptyList(),
+    val keys: List<ProviderKeyEntity> = emptyList(),
+    val callLogs: List<LlmCallLogEntity> = emptyList(),
+    val rulesetPacks: List<RulesetPackEntity> = emptyList(),
+)
+
+private data class EphemeralUiState(
+    val selectedTab: GrimorioTab = GrimorioTab.MESA,
+    val configSubTab: Int = 0,
+    val isProcessingTurn: Boolean = false,
+    val streamingNarration: String = "",
+    val pendingRollSession: PendingRollSession? = null,
+    val pendingResolvedRolls: List<ResolvedRollEntry> = emptyList(),
+    val diceTrayOpen: Boolean = false,
+    val manualRollDisplay: UiManualRollDisplay? = null,
+    val oracleSheetOpen: Boolean = false,
+    val lastOracleResult: OracleResult? = null,
+    val lastTableDraw: TableDrawResult? = null,
+    val tableRecentlyUsed: Map<String, List<String>> = emptyMap(),
+    val injectedOracleNote: String? = null,
+    val combatSheetOpen: Boolean = false,
+    val intervalSheetOpen: Boolean = false,
+    val lastIntervalResult: IntervalSimulationResult? = null,
+    val sessionZeroOpen: Boolean = false,
+    val showAnteriormenteDialog: Boolean = false,
+    val anteriormenteRecap: String = "",
+    val auditIssues: List<AuditIssueDto> = emptyList(),
+    val sessionCloseSummary: SessionCloseSummary? = null,
+    val warnings: List<String> = emptyList(),
+    val bannerError: String? = null,
+    val spendingCapReached: Boolean = false,
+    val snackbarMessage: String? = null,
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class GrimorioViewModel(
+    private val container: AppContainer,
+) : ViewModel() {
+
+    private val db = container.database
+    private val repo = container.campaignRepository
+    private val prefsStore = container.preferencesDataStore
+    private val keyRepo = container.providerKeyRepository
+    private val rulesetLoader = container.rulesetLoader
+    private val diceEngine = container.diceEngine
+    private val oracle = container.randomTablesAndOracle
+    private val deltaApplier = container.deltaApplier
+
+    private val stringListAdapter = container.moshi.adapter<List<String>>(
+        Types.newParameterizedType(List::class.java, String::class.java)
+    )
+    private val intListAdapter = container.moshi.adapter<List<Int>>(
+        Types.newParameterizedType(List::class.java, Int::class.javaObjectType)
+    )
+    private val combatantListAdapter = container.moshi.adapter<List<CombatantEntry>>(
+        Types.newParameterizedType(List::class.java, CombatantEntry::class.java)
+    )
+
+    private val selectedCampaignId = MutableStateFlow<String?>(null)
+    private val ephemeral = MutableStateFlow(EphemeralUiState())
+
+    init {
+        viewModelScope.launch {
+            repo.ensureBuiltInRulesetSeeded()
+        }
+    }
+
+    private val globalFlow: Flow<GlobalSlice> = combine(
+        prefsStore.preferences,
+        repo.observeCampaigns(),
+        keyRepo.observeAllKeys(),
+        keyRepo.observeCallLogs(100),
+        db.characterDao().observeRulesetPacks(),
+    ) { prefs, campaigns, keys, logs, packs ->
+        if (selectedCampaignId.value == null && campaigns.isNotEmpty()) {
+            selectedCampaignId.value = campaigns.first().id
+        }
+        GlobalSlice(prefs, campaigns, keys, logs, packs)
+    }
+
+    private val effectiveCampaignId: Flow<String?> = combine(
+        selectedCampaignId,
+        repo.observeCampaigns(),
+    ) { chosen, list ->
+        if (chosen != null && list.any { it.id == chosen }) chosen else list.firstOrNull()?.id
+    }
+
+    private val worldSliceFlow: Flow<CampaignWorldSlice> = effectiveCampaignId.flatMapLatest { cid ->
+        if (cid == null) {
+            flowOf(CampaignWorldSlice())
+        } else {
+            val partA = combine(
+                repo.observeCampaign(cid),
+                repo.observeActiveTurns(cid),
+                repo.observePlayerKnownFacts(cid),
+                db.campaignDao().observeSummaries(cid),
+            ) { c, t, f, s -> arrayOf(c, t, f, s) }
+
+            val partB = combine(
+                repo.observeEntities(cid),
+                repo.observeClocks(cid),
+                db.worldDao().observeRelations(cid),
+                db.worldDao().observePlayerNotes(cid),
+            ) { e, cl, r, n -> arrayOf(e, cl, r, n) }
+
+            combine(partA, partB) { a, b ->
+                @Suppress("UNCHECKED_CAST")
+                CampaignWorldSlice(
+                    campaign = a[0] as CampaignEntity?,
+                    turns = a[1] as List<TurnEntity>,
+                    facts = a[2] as List<FactEntity>,
+                    summaries = a[3] as List<SummaryEntity>,
+                    entities = b[0] as List<GameEntityRecord>,
+                    clocks = b[1] as List<ClockEntity>,
+                    relations = b[2] as List<RelationEntity>,
+                    notes = b[3] as List<PlayerNoteEntity>,
+                )
+            }
+        }
+    }
+
+    private val charSliceFlow: Flow<CampaignCharacterSlice> = effectiveCampaignId.flatMapLatest { cid ->
+        if (cid == null) {
+            flowOf(CampaignCharacterSlice())
+        } else {
+            combine(
+                repo.observeCharacters(cid),
+                repo.observeInventory(cid),
+                db.characterDao().observeRecentRolls(cid, 50),
+                db.characterDao().observeCombatState(cid),
+            ) { chars, inv, rolls, combat ->
+                CampaignCharacterSlice(chars, inv, rolls, combat)
+            }
+        }
+    }
+
+    val uiState: StateFlow<GrimorioUiState> = combine(
+        globalFlow,
+        worldSliceFlow,
+        charSliceFlow,
+        ephemeral,
+    ) { global, world, chars, ui ->
+        val campaign = world.campaign
+        val playerChar = chars.characters.firstOrNull { it.isPlayer }
+        val companion = chars.characters.firstOrNull { !it.isPlayer }
+        val playerSheet = playerChar?.let { deltaApplier.toSheetState(it) }
+        val pack = campaign?.let { c ->
+            global.rulesetPacks.firstOrNull { it.id == c.rulesetPackId }
+        } ?: global.rulesetPacks.firstOrNull()
+        val parsedRuleset = pack?.let {
+            (rulesetLoader.parseAndValidate(it.jsonContent) as? RulesetLoadResult.Success)?.ruleset
+        } ?: rulesetLoader.loadDefault()
+        val enabledModules = campaign?.let {
+            repo.parseJsonStringList(it.enabledRuleModulesJson).toSet()
+        } ?: RuleModuleFlag.entries.map { it.id }.toSet()
+        val engine = RulesEngine(parsedRuleset, enabledModules, diceEngine)
+        val encumbrance = playerSheet?.let { sheet ->
+            engine.computeEncumbrance(
+                sheet,
+                chars.inventory.filter { it.ownerCharacterId == sheet.id }
+                    .map { InventoryEntry(it.id, it.name, it.quantity, it.unitWeight) },
+            )
+        }
+        val latestSuggestions = world.turns.lastOrNull()?.let {
+            repo.parseJsonStringList(it.suggestionsJson)
+        }.orEmpty()
+        val combatState = parseCombatState(chars.combatEntity)
+
+        GrimorioUiState(
+            selectedTab = ui.selectedTab,
+            configSubTab = ui.configSubTab,
+            preferences = global.prefs,
+            campaigns = global.campaigns,
+            activeCampaign = campaign,
+            turns = world.turns,
+            suggestions = latestSuggestions,
+            playerCharacter = playerChar,
+            playerSheet = playerSheet,
+            aiCompanion = companion,
+            inventory = chars.inventory,
+            encumbrance = encumbrance,
+            activeRuleset = parsedRuleset,
+            enabledRuleModules = enabledModules,
+            playerKnownFacts = world.facts,
+            summaries = world.summaries,
+            entities = world.entities,
+            relations = world.relations,
+            clocks = world.clocks,
+            playerNotes = world.notes,
+            rollLogs = chars.rollLogs,
+            combatState = combatState,
+            providerKeys = global.keys,
+            callLogs = global.callLogs,
+            rulesetPacks = global.rulesetPacks,
+            isProcessingTurn = ui.isProcessingTurn,
+            streamingNarration = ui.streamingNarration,
+            pendingRollSession = ui.pendingRollSession,
+            pendingResolvedRolls = ui.pendingResolvedRolls,
+            diceTrayOpen = ui.diceTrayOpen,
+            manualRollDisplay = ui.manualRollDisplay,
+            oracleSheetOpen = ui.oracleSheetOpen,
+            lastOracleResult = ui.lastOracleResult,
+            lastTableDraw = ui.lastTableDraw,
+            tableRecentlyUsed = ui.tableRecentlyUsed,
+            injectedOracleNote = ui.injectedOracleNote,
+            combatSheetOpen = ui.combatSheetOpen,
+            intervalSheetOpen = ui.intervalSheetOpen,
+            lastIntervalResult = ui.lastIntervalResult,
+            sessionZeroOpen = ui.sessionZeroOpen,
+            showAnteriormenteDialog = ui.showAnteriormenteDialog,
+            anteriormenteRecap = ui.anteriormenteRecap,
+            auditIssues = ui.auditIssues,
+            sessionCloseSummary = ui.sessionCloseSummary,
+            warnings = ui.warnings,
+            bannerError = ui.bannerError,
+            spendingCapReached = ui.spendingCapReached,
+            snackbarMessage = ui.snackbarMessage,
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), GrimorioUiState())
+
+    fun selectTab(tab: GrimorioTab) {
+        ephemeral.update { it.copy(selectedTab = tab) }
+    }
+
+    fun selectConfigSubTab(index: Int) {
+        ephemeral.update { it.copy(configSubTab = index.coerceIn(0, 1)) }
+    }
+
+    fun openGuide() {
+        ephemeral.update { it.copy(selectedTab = GrimorioTab.CONFIG, configSubTab = 1) }
+    }
+
+    fun clearSnackbar() {
+        ephemeral.update { it.copy(snackbarMessage = null) }
+    }
+
+    fun clearBannerError() {
+        ephemeral.update { it.copy(bannerError = null, spendingCapReached = false) }
+    }
+
+    fun setDiceTrayOpen(open: Boolean) {
+        ephemeral.update { it.copy(diceTrayOpen = open) }
+    }
+
+    fun setOracleSheetOpen(open: Boolean) {
+        ephemeral.update { it.copy(oracleSheetOpen = open) }
+    }
+
+    fun setCombatSheetOpen(open: Boolean) {
+        ephemeral.update { it.copy(combatSheetOpen = open) }
+    }
+
+    fun setIntervalSheetOpen(open: Boolean) {
+        ephemeral.update { it.copy(intervalSheetOpen = open) }
+    }
+
+    fun setSessionZeroOpen(open: Boolean) {
+        ephemeral.update { it.copy(sessionZeroOpen = open) }
+    }
+
+    fun dismissAnteriormenteDialog() {
+        ephemeral.update { it.copy(showAnteriormenteDialog = false) }
+    }
+
+    fun clearInjectedOracleNote() {
+        ephemeral.update { it.copy(injectedOracleNote = null) }
+    }
+
+    fun openCampaign(campaignId: String, showRecap: Boolean = true) {
+        selectedCampaignId.value = campaignId
+        ephemeral.update {
+            it.copy(
+                selectedTab = GrimorioTab.MESA,
+                pendingRollSession = null,
+                pendingResolvedRolls = emptyList(),
+                bannerError = null,
+            )
+        }
+        if (showRecap) {
+            viewModelScope.launch {
+                val recap = container.maintenanceCoordinator.buildAnteriormenteRecap(campaignId)
+                ephemeral.update {
+                    it.copy(anteriormenteRecap = recap, showAnteriormenteDialog = recap.isNotBlank())
+                }
+            }
+        }
+    }
+
+    fun createCampaignFromSessionZero(config: SessionZeroConfig) {
+        viewModelScope.launch {
+            ephemeral.update { it.copy(isProcessingTurn = true, bannerError = null) }
+            try {
+                val newId = container.sessionZeroManager.createCampaignFromSessionZero(config)
+                selectedCampaignId.value = newId
+                ephemeral.update {
+                    it.copy(
+                        isProcessingTurn = false,
+                        sessionZeroOpen = false,
+                        selectedTab = GrimorioTab.MESA,
+                        snackbarMessage = "Campanha \"${config.campaignTitle}\" iniciada!",
+                    )
+                }
+            } catch (t: Throwable) {
+                ephemeral.update {
+                    it.copy(isProcessingTurn = false, bannerError = t.message ?: "Erro ao criar campanha.")
+                }
+            }
+        }
+    }
+
+    fun createQuickDemoCampaign() {
+        createCampaignFromSessionZero(
+            SessionZeroConfig(
+                campaignTitle = "As Brumas de Valéria",
+                genreTone = "Fantasia Sombria e Investigação",
+                settingPremise = "Uma província cercada por névoa antiga onde sinos submersos despertam cultos esquecidos.",
+                lethalityLevel = "STANDARD",
+                playStyle = "BALANCED",
+                linesAndVeils = listOf("Violência gráfica extrema"),
+                aiCompanionsEnabled = true,
+                enabledRuleModules = RuleModuleFlag.entries.map { it.id }.toSet(),
+                characterName = "Kael",
+                characterArchetype = "Guardião Errante",
+                startingLocationName = "Estalagem da Bruma",
+                companionName = "Vesper",
+            )
+        )
+    }
+
+    fun submitPlayerAction(actionText: String) {
+        val trimmed = actionText.trim()
+        if (trimmed.startsWith("/rolar", ignoreCase = true)) {
+            val expr = trimmed.removePrefix("/rolar").removePrefix("/ROLAR").trim().ifBlank { "1d20" }
+            rollManualDice(expr, AdvantageMode.NORMAL, "Comando /rolar ($expr)")
+            setDiceTrayOpen(true)
+            return
+        }
+        if (trimmed.startsWith("/oraculo", ignoreCase = true) || trimmed.startsWith("/oráculo", ignoreCase = true)) {
+            val question = trimmed
+                .replaceFirst(Regex("^/or[aá]culo", RegexOption.IGNORE_CASE), "")
+                .trim()
+                .ifBlank { "O presságio se confirma?" }
+            consultOracle(question, OracleLikelihood.EQUILIBRADO)
+            setOracleSheetOpen(true)
+            return
+        }
+
+        val campaign = uiState.value.activeCampaign ?: return
+        val note = uiState.value.injectedOracleNote
+        viewModelScope.launch {
+            ephemeral.update {
+                it.copy(
+                    isProcessingTurn = true,
+                    streamingNarration = "",
+                    bannerError = null,
+                    spendingCapReached = false,
+                    warnings = emptyList(),
+                )
+            }
+            val result = container.turnOrchestrator.submitPlayerAction(
+                campaignId = campaign.id,
+                playerAction = trimmed,
+                injectedOracleNote = note,
+                onNarrationStream = { liveText ->
+                    ephemeral.update { it.copy(streamingNarration = liveText) }
+                },
+            )
+            when (result) {
+                is TurnStepResult.AwaitingPlayerRolls -> {
+                    ephemeral.update {
+                        it.copy(
+                            isProcessingTurn = false,
+                            streamingNarration = "",
+                            pendingRollSession = result.pending,
+                            pendingResolvedRolls = emptyList(),
+                            diceTrayOpen = true,
+                            injectedOracleNote = null,
+                        )
+                    }
+                }
+                is TurnStepResult.Committed -> {
+                    ephemeral.update {
+                        it.copy(
+                            isProcessingTurn = false,
+                            streamingNarration = "",
+                            pendingRollSession = null,
+                            pendingResolvedRolls = emptyList(),
+                            diceTrayOpen = false,
+                            injectedOracleNote = null,
+                            warnings = result.warnings,
+                        )
+                    }
+                }
+                is TurnStepResult.DeferredFailure -> {
+                    ephemeral.update {
+                        it.copy(
+                            isProcessingTurn = false,
+                            streamingNarration = "",
+                            bannerError = result.errorPtBr,
+                            spendingCapReached = result.spendingCapReached,
+                            warnings = result.warnings,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun retryPendingAction() {
+        val prefs = uiState.value.preferences
+        val cid = prefs.pendingActionCampaignId ?: return
+        val text = prefs.pendingActionText ?: return
+        selectedCampaignId.value = cid
+        submitPlayerAction(text)
+    }
+
+    fun dismissPendingAction() {
+        viewModelScope.launch {
+            prefsStore.clearPendingAction()
+        }
+    }
+
+    fun rollPendingDiceLocally() {
+        val pending = uiState.value.pendingRollSession ?: return
+        val engine = currentRulesEngine() ?: return
+        val sheet = uiState.value.playerSheet ?: return
+        val now = System.currentTimeMillis()
+        val resolved = pending.pendingRolls.map { req ->
+            val outcome = engine.rollCheck(
+                sheet = sheet,
+                statCode = req.request.stat,
+                skillId = req.request.skill,
+                dc = req.request.dc,
+                requestedAdvantage = req.advantageMode,
+            )
+            val log = RollLogEntity(
+                id = UUID.randomUUID().toString(),
+                campaignId = pending.campaignId,
+                turnId = null,
+                turnIndex = pending.turnIndex,
+                requestId = req.request.id,
+                kind = req.request.kind,
+                expression = outcome.rollResult.expression,
+                individualRollsJson = intListAdapter.toJson(outcome.rollResult.outcomes.map { it.value }),
+                modifier = outcome.modifierApplied,
+                total = outcome.rollResult.total,
+                dc = outcome.dc,
+                success = outcome.success,
+                advantageMode = req.advantageMode.name,
+                reason = req.request.why,
+                createdAtEpochMs = now,
+            )
+            ResolvedRollEntry(req.request, outcome, log)
+        }
+        val first = resolved.firstOrNull()
+        val display = first?.let {
+            UiManualRollDisplay(
+                title = it.request.why,
+                expression = it.outcome.rollResult.expression,
+                diceValues = it.outcome.rollResult.outcomes.map { d -> d.value },
+                modifier = it.outcome.modifierApplied,
+                total = it.outcome.rollResult.total,
+                dc = it.outcome.dc,
+                success = it.outcome.success,
+                isCrit20 = it.outcome.rollResult.isNatural20,
+                isCrit1 = it.outcome.rollResult.isNatural1,
+                rollCountToken = now,
+            )
+        }
+        ephemeral.update {
+            it.copy(pendingResolvedRolls = resolved, manualRollDisplay = display)
+        }
+    }
+
+    fun confirmPendingRollsToMaster() {
+        val pending = uiState.value.pendingRollSession ?: return
+        val resolved = uiState.value.pendingResolvedRolls.ifEmpty { null }
+        viewModelScope.launch {
+            ephemeral.update {
+                it.copy(
+                    isProcessingTurn = true,
+                    streamingNarration = "",
+                    diceTrayOpen = false,
+                    bannerError = null,
+                )
+            }
+            val res = container.turnOrchestrator.resolveRollsAndCommit(
+                pendingSession = pending,
+                preRolledEntries = resolved,
+                onNarrationStream = { liveText ->
+                    ephemeral.update { it.copy(streamingNarration = liveText) }
+                },
+            )
+            when (res) {
+                is TurnStepResult.Committed -> {
+                    ephemeral.update {
+                        it.copy(
+                            isProcessingTurn = false,
+                            streamingNarration = "",
+                            pendingRollSession = null,
+                            pendingResolvedRolls = emptyList(),
+                            warnings = res.warnings,
+                        )
+                    }
+                }
+                is TurnStepResult.DeferredFailure -> {
+                    ephemeral.update {
+                        it.copy(
+                            isProcessingTurn = false,
+                            streamingNarration = "",
+                            bannerError = res.errorPtBr,
+                            warnings = res.warnings,
+                        )
+                    }
+                }
+                is TurnStepResult.AwaitingPlayerRolls -> Unit
+            }
+        }
+    }
+
+    fun rollManualDice(expression: String, advantage: AdvantageMode, title: String = "Rolagem Livre") {
+        val result = try {
+            diceEngine.roll(expression.ifBlank { "1d20" }, advantage)
+        } catch (t: Throwable) {
+            ephemeral.update { it.copy(snackbarMessage = t.message ?: "Expressão de dado inválida.") }
+            return
+        }
+        val now = System.currentTimeMillis()
+        ephemeral.update {
+            it.copy(
+                manualRollDisplay = UiManualRollDisplay(
+                    title = title,
+                    expression = result.expression,
+                    diceValues = result.outcomes.map { d -> d.value },
+                    modifier = result.flatModifier,
+                    total = result.total,
+                    dc = null,
+                    success = null,
+                    isCrit20 = result.isNatural20,
+                    isCrit1 = result.isNatural1,
+                    rollCountToken = now,
+                )
+            )
+        }
+        val campaign = uiState.value.activeCampaign ?: return
+        viewModelScope.launch {
+            db.characterDao().insertRollLogs(
+                listOf(
+                    RollLogEntity(
+                        id = UUID.randomUUID().toString(),
+                        campaignId = campaign.id,
+                        turnId = null,
+                        turnIndex = uiState.value.turns.lastOrNull()?.turnIndex ?: 0,
+                        requestId = "manual",
+                        kind = "CHECK",
+                        expression = result.expression,
+                        individualRollsJson = intListAdapter.toJson(result.outcomes.map { it.value }),
+                        modifier = result.flatModifier,
+                        total = result.total,
+                        dc = null,
+                        success = null,
+                        advantageMode = advantage.name,
+                        reason = title,
+                        createdAtEpochMs = now,
+                    )
+                )
+            )
+        }
+    }
+
+    fun rollAttributeOrSkillCheck(statCode: String?, skillId: String?, label: String) {
+        val engine = currentRulesEngine() ?: return
+        val sheet = uiState.value.playerSheet ?: return
+        val outcome = engine.rollCheck(sheet = sheet, statCode = statCode, skillId = skillId)
+        val now = System.currentTimeMillis()
+        ephemeral.update {
+            it.copy(
+                diceTrayOpen = true,
+                manualRollDisplay = UiManualRollDisplay(
+                    title = label,
+                    expression = outcome.rollResult.expression,
+                    diceValues = outcome.rollResult.outcomes.map { d -> d.value },
+                    modifier = outcome.modifierApplied,
+                    total = outcome.rollResult.total,
+                    dc = null,
+                    success = null,
+                    isCrit20 = outcome.rollResult.isNatural20,
+                    isCrit1 = outcome.rollResult.isNatural1,
+                    rollCountToken = now,
+                ),
+            )
+        }
+        val campaign = uiState.value.activeCampaign ?: return
+        viewModelScope.launch {
+            db.characterDao().insertRollLogs(
+                listOf(
+                    RollLogEntity(
+                        id = UUID.randomUUID().toString(),
+                        campaignId = campaign.id,
+                        turnId = null,
+                        turnIndex = uiState.value.turns.lastOrNull()?.turnIndex ?: 0,
+                        requestId = "sheet_check",
+                        kind = "CHECK",
+                        expression = outcome.rollResult.expression,
+                        individualRollsJson = intListAdapter.toJson(outcome.rollResult.outcomes.map { it.value }),
+                        modifier = outcome.modifierApplied,
+                        total = outcome.rollResult.total,
+                        dc = null,
+                        success = null,
+                        advantageMode = outcome.rollResult.advantageMode.name,
+                        reason = label,
+                        createdAtEpochMs = now,
+                    )
+                )
+            )
+        }
+    }
+
+    fun undoLastTurn() {
+        val campaign = uiState.value.activeCampaign ?: return
+        val latest = uiState.value.turns.lastOrNull()?.turnIndex ?: return
+        if (latest <= 1) {
+            ephemeral.update { it.copy(snackbarMessage = "O turno inicial da Sessão Zero não pode ser desfeito.") }
+            return
+        }
+        rewindToTurn(latest - 1)
+    }
+
+    fun rewindToTurn(targetTurnIndex: Int) {
+        val campaign = uiState.value.activeCampaign ?: return
+        viewModelScope.launch {
+            repo.rewindToTurn(campaign.id, targetTurnIndex)
+            ephemeral.update { it.copy(snackbarMessage = "Linha do tempo retrocedida até o turno $targetTurnIndex.") }
+        }
+    }
+
+    fun regenerateLastTurnKeepingRolls() {
+        val campaign = uiState.value.activeCampaign ?: return
+        viewModelScope.launch {
+            ephemeral.update { it.copy(isProcessingTurn = true, bannerError = null) }
+            when (val res = container.turnOrchestrator.regenerateLastTurnKeepingRolls(campaign.id)) {
+                is TurnStepResult.Committed -> ephemeral.update {
+                    it.copy(isProcessingTurn = false, snackbarMessage = "Turno regenerado mantendo rolagens.")
+                }
+                is TurnStepResult.DeferredFailure -> ephemeral.update {
+                    it.copy(isProcessingTurn = false, bannerError = res.errorPtBr)
+                }
+                is TurnStepResult.AwaitingPlayerRolls -> ephemeral.update {
+                    it.copy(isProcessingTurn = false, pendingRollSession = res.pending, diceTrayOpen = true)
+                }
+            }
+        }
+    }
+
+    fun runInterval(kind: IntervalKind) {
+        val campaign = uiState.value.activeCampaign ?: return
+        viewModelScope.launch {
+            ephemeral.update { it.copy(isProcessingTurn = true, intervalSheetOpen = false) }
+            container.intervalSimulator.simulate(campaign.id, kind)
+                .onSuccess { res ->
+                    ephemeral.update {
+                        it.copy(
+                            isProcessingTurn = false,
+                            lastIntervalResult = res,
+                            snackbarMessage = "${kind.labelPtBr} concluído (+${res.healedHp} PV).",
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    ephemeral.update {
+                        it.copy(isProcessingTurn = false, bannerError = err.message ?: "Erro no intervalo.")
+                    }
+                }
+        }
+    }
+
+    fun consultOracle(question: String, likelihood: OracleLikelihood) {
+        val result = oracle.consultOracle(question.ifBlank { "O presságio se confirma?" }, likelihood)
+        ephemeral.update { it.copy(lastOracleResult = result) }
+    }
+
+    fun drawRandomTable(category: RandomTableCategory, cultureOrBiome: String = "Geral") {
+        val entries = when (category) {
+            RandomTableCategory.WEATHER -> RandomTablesAndOracle.builtInWeather
+            RandomTableCategory.COMPLICATION -> RandomTablesAndOracle.builtInComplications
+            RandomTableCategory.ENCOUNTER -> RandomTablesAndOracle.builtInEncounters
+            RandomTableCategory.RUMOR -> RandomTablesAndOracle.builtInRumors
+            RandomTableCategory.NAME_POOL -> RandomTablesAndOracle.builtInNamesByCulture[cultureOrBiome]
+                ?: RandomTablesAndOracle.builtInNamesByCulture.values.first()
+        }
+        val key = "${category.name}:$cultureOrBiome"
+        val recent = uiState.value.tableRecentlyUsed[key].orEmpty()
+        val draw = oracle.drawAvoidingRepeats(category, cultureOrBiome, entries, recent)
+        ephemeral.update {
+            it.copy(
+                lastTableDraw = draw,
+                tableRecentlyUsed = it.tableRecentlyUsed + (key to draw.updatedRecentlyUsed),
+            )
+        }
+    }
+
+    fun injectOracleCue(note: String) {
+        ephemeral.update {
+            it.copy(
+                injectedOracleNote = note,
+                oracleSheetOpen = false,
+                snackbarMessage = "Resultado do Oráculo preparado para o próximo turno.",
+            )
+        }
+    }
+
+    fun adjustPlayerHp(delta: Int) {
+        val char = uiState.value.playerCharacter ?: return
+        viewModelScope.launch {
+            val nextHp = (char.hpCurrent + delta).coerceIn(0, char.hpMax)
+            db.characterDao().upsertCharacter(char.copy(hpCurrent = nextHp, updatedAtEpochMs = System.currentTimeMillis()))
+        }
+    }
+
+    fun adjustPlayerStress(delta: Int) {
+        val char = uiState.value.playerCharacter ?: return
+        viewModelScope.launch {
+            val next = (char.stressCurrent + delta).coerceIn(0, char.stressMax)
+            db.characterDao().upsertCharacter(char.copy(stressCurrent = next, updatedAtEpochMs = System.currentTimeMillis()))
+        }
+    }
+
+    fun adjustPlayerGold(delta: Int) {
+        val char = uiState.value.playerCharacter ?: return
+        viewModelScope.launch {
+            val next = (char.gold + delta).coerceAtLeast(0)
+            db.characterDao().upsertCharacter(char.copy(gold = next, updatedAtEpochMs = System.currentTimeMillis()))
+        }
+    }
+
+    fun addInventoryItem(name: String, description: String, qty: Int, weight: Double) {
+        val campaign = uiState.value.activeCampaign ?: return
+        val char = uiState.value.playerCharacter ?: return
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            db.characterDao().upsertInventoryItem(
+                InventoryItemEntity(
+                    id = UUID.randomUUID().toString(),
+                    campaignId = campaign.id,
+                    ownerCharacterId = char.id,
+                    name = name.trim(),
+                    description = description.trim(),
+                    quantity = qty.coerceAtLeast(1),
+                    unitWeight = weight.coerceAtLeast(0.0),
+                    isEquipped = false,
+                    tagsJson = "[]",
+                    updatedAtEpochMs = System.currentTimeMillis(),
+                )
+            )
+        }
+    }
+
+    fun toggleEquipItem(item: InventoryItemEntity) {
+        viewModelScope.launch {
+            db.characterDao().upsertInventoryItem(
+                item.copy(isEquipped = !item.isEquipped, updatedAtEpochMs = System.currentTimeMillis())
+            )
+        }
+    }
+
+    fun adjustItemQty(item: InventoryItemEntity, delta: Int) {
+        viewModelScope.launch {
+            val next = item.quantity + delta
+            if (next <= 0) {
+                db.characterDao().deleteInventoryItem(item.id)
+            } else {
+                db.characterDao().upsertInventoryItem(
+                    item.copy(quantity = next, updatedAtEpochMs = System.currentTimeMillis())
+                )
+            }
+        }
+    }
+
+    fun togglePinEntity(entity: GameEntityRecord) {
+        viewModelScope.launch {
+            db.worldDao().upsertEntity(
+                entity.copy(isPinned = !entity.isPinned, updatedAtEpochMs = System.currentTimeMillis())
+            )
+        }
+    }
+
+    fun savePlayerNote(existing: PlayerNoteEntity?, title: String, content: String, isPinned: Boolean) {
+        val campaign = uiState.value.activeCampaign ?: return
+        if (title.isBlank() && content.isBlank()) return
+        viewModelScope.launch {
+            db.worldDao().upsertPlayerNote(
+                PlayerNoteEntity(
+                    id = existing?.id ?: UUID.randomUUID().toString(),
+                    campaignId = campaign.id,
+                    title = title.ifBlank { "Anotação" }.trim(),
+                    content = content.trim(),
+                    isPinned = isPinned,
+                    updatedAtEpochMs = System.currentTimeMillis(),
+                )
+            )
+        }
+    }
+
+    fun deletePlayerNote(noteId: String) {
+        viewModelScope.launch {
+            db.worldDao().deletePlayerNote(noteId)
+        }
+    }
+
+    fun startCombatWithParty() {
+        val campaign = uiState.value.activeCampaign ?: return
+        val engine = currentRulesEngine() ?: return
+        val player = uiState.value.playerCharacter
+        val ally = uiState.value.aiCompanion
+        val entries = mutableListOf<CombatantEntry>()
+        if (player != null) {
+            val sheet = deltaApplier.toSheetState(player)
+            val init = engine.rollCheck(sheet, statCode = "DES").rollResult.total
+            entries += CombatantEntry(player.id, player.name, true, init, player.hpCurrent, player.hpMax, engine.computeDefense(sheet))
+        }
+        if (ally != null) {
+            val sheet = deltaApplier.toSheetState(ally)
+            val init = engine.rollCheck(sheet, statCode = "DES").rollResult.total
+            entries += CombatantEntry(ally.id, ally.name, true, init, ally.hpCurrent, ally.hpMax, engine.computeDefense(sheet))
+        }
+        saveCombatState(campaign.id, engine.startCombat(entries))
+    }
+
+    fun addCombatant(name: String, isAlly: Boolean, hpMax: Int, ac: Int, initBonus: Int) {
+        val campaign = uiState.value.activeCampaign ?: return
+        val engine = currentRulesEngine() ?: return
+        if (name.isBlank()) return
+        val expr = if (initBonus >= 0) "1d20+$initBonus" else "1d20$initBonus"
+        val init = diceEngine.roll(expr).total
+        val next = uiState.value.combatState.combatants + CombatantEntry(
+            id = UUID.randomUUID().toString(),
+            name = name.trim(),
+            isPlayerOrAlly = isAlly,
+            initiative = init,
+            hpCurrent = hpMax.coerceAtLeast(1),
+            hpMax = hpMax.coerceAtLeast(1),
+            defenseAc = ac.coerceAtLeast(5),
+        )
+        saveCombatState(campaign.id, engine.startCombat(next))
+    }
+
+    fun nextCombatTurn() {
+        val campaign = uiState.value.activeCampaign ?: return
+        val engine = currentRulesEngine() ?: return
+        saveCombatState(campaign.id, engine.advanceTurn(uiState.value.combatState))
+    }
+
+    fun adjustCombatantHp(combatantId: String, delta: Int) {
+        val campaign = uiState.value.activeCampaign ?: return
+        val current = uiState.value.combatState
+        val updated = current.combatants.map {
+            if (it.id == combatantId) it.copy(hpCurrent = (it.hpCurrent + delta).coerceIn(0, it.hpMax)) else it
+        }
+        saveCombatState(campaign.id, current.copy(combatants = updated))
+    }
+
+    fun endCombat() {
+        val campaign = uiState.value.activeCampaign ?: return
+        saveCombatState(campaign.id, CombatTrackerState(false, 1, 0, emptyList()))
+    }
+
+    private fun saveCombatState(campaignId: String, state: CombatTrackerState) {
+        viewModelScope.launch {
+            db.characterDao().upsertCombatState(
+                CombatStateEntity(
+                    id = "combat-$campaignId",
+                    campaignId = campaignId,
+                    isActive = state.isActive,
+                    roundNumber = state.roundNumber,
+                    activeCombatantIndex = state.activeIndex,
+                    combatantsJson = combatantListAdapter.toJson(state.combatants),
+                    updatedAtEpochMs = System.currentTimeMillis(),
+                )
+            )
+        }
+    }
+
+    fun toggleRuleModule(moduleId: String) {
+        val campaign = uiState.value.activeCampaign ?: return
+        if (moduleId == RuleModuleFlag.CLASSIC_D20.id) return
+        val current = uiState.value.enabledRuleModules.toMutableSet()
+        if (moduleId in current) current.remove(moduleId) else current.add(moduleId)
+        viewModelScope.launch {
+            db.campaignDao().updateCampaign(
+                campaign.copy(
+                    enabledRuleModulesJson = stringListAdapter.toJson(current.toList()),
+                    updatedAtEpochMs = System.currentTimeMillis(),
+                )
+            )
+        }
+    }
+
+    fun importRulesetJson(jsonText: String) {
+        viewModelScope.launch {
+            when (val res = rulesetLoader.parseAndValidate(jsonText)) {
+                is RulesetLoadResult.Error -> {
+                    ephemeral.update { it.copy(snackbarMessage = res.messagePtBr) }
+                }
+                is RulesetLoadResult.Success -> {
+                    val pack = RulesetPackEntity(
+                        id = res.ruleset.id,
+                        name = res.ruleset.name,
+                        version = res.ruleset.version,
+                        isBuiltIn = false,
+                        jsonContent = jsonText,
+                        createdAtEpochMs = System.currentTimeMillis(),
+                    )
+                    db.characterDao().upsertRulesetPack(pack)
+                    uiState.value.activeCampaign?.let { active ->
+                        db.campaignDao().updateCampaign(
+                            active.copy(rulesetPackId = pack.id, updatedAtEpochMs = System.currentTimeMillis())
+                        )
+                    }
+                    ephemeral.update {
+                        it.copy(snackbarMessage = "Pacote de regras \"${pack.name}\" importado e ativado!")
+                    }
+                }
+            }
+        }
+    }
+
+    fun activateRulesetPack(packId: String) {
+        val campaign = uiState.value.activeCampaign ?: return
+        viewModelScope.launch {
+            db.campaignDao().updateCampaign(
+                campaign.copy(rulesetPackId = packId, updatedAtEpochMs = System.currentTimeMillis())
+            )
+            ephemeral.update { it.copy(snackbarMessage = "Conjunto de regras atualizado para a campanha.") }
+        }
+    }
+
+    fun saveProviderKey(
+        providerType: ProviderType,
+        label: String,
+        baseUrl: String,
+        allowLocalHttp: Boolean,
+        apiKey: String,
+        modelId: String,
+        narrationPriority: Int,
+        maintenancePriority: Int,
+    ) {
+        viewModelScope.launch {
+            keyRepo.saveKey(
+                providerType = providerType,
+                label = label,
+                baseUrl = baseUrl,
+                allowLocalHttp = allowLocalHttp,
+                plaintextApiKey = apiKey,
+                modelId = modelId,
+                narrationPriority = narrationPriority,
+                maintenancePriority = maintenancePriority,
+            ).onSuccess { saved ->
+                ephemeral.update { it.copy(snackbarMessage = "Chave \"${saved.label}\" salva no Android Keystore.") }
+            }.onFailure { err ->
+                ephemeral.update { it.copy(snackbarMessage = err.message ?: "Erro ao salvar chave.") }
+            }
+        }
+    }
+
+    fun toggleProviderKey(keyId: String, enabled: Boolean) {
+        viewModelScope.launch { keyRepo.setKeyEnabled(keyId, enabled) }
+    }
+
+    fun deleteProviderKey(keyId: String) {
+        viewModelScope.launch { keyRepo.deleteKey(keyId) }
+    }
+
+    fun bumpKeyPriority(key: ProviderKeyEntity, narrationDelta: Int = 0, maintenanceDelta: Int = 0) {
+        viewModelScope.launch {
+            keyRepo.updateKeyPriorities(
+                id = key.id,
+                narrationPriority = key.narrationPriority + narrationDelta,
+                maintenancePriority = key.maintenancePriority + maintenanceDelta,
+            )
+        }
+    }
+
+    fun updateProviderKeyModel(keyId: String, newModelId: String) {
+        val clean = newModelId.trim()
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            keyRepo.updateKeyModel(keyId, clean)
+            ephemeral.update { it.copy(snackbarMessage = "Modelo atualizado para $clean.") }
+        }
+    }
+
+    fun updateCostTier(tier: CostTier) {
+        viewModelScope.launch { prefsStore.updateCostTier(tier) }
+    }
+
+    fun updateWordLimit(limit: Int) {
+        viewModelScope.launch { prefsStore.updateNarrationWordLimit(limit) }
+    }
+
+    fun updateAutoRoll(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.updateAutoRollDice(enabled) }
+    }
+
+    fun updateAccessibility(fontScale: Float, highContrast: Boolean, hapticsEnabled: Boolean) {
+        viewModelScope.launch { prefsStore.updateAccessibility(fontScale, highContrast, hapticsEnabled) }
+    }
+
+    fun exportCampaignJson(
+        campaignId: String,
+        onReady: (suggestedFileName: String, json: String) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val campTitle = uiState.value.campaigns.firstOrNull { it.id == campaignId }?.title ?: "campanha"
+            val slug = sanitizeSlug(campTitle)
+            container.campaignBackupManager.exportCampaignJson(campaignId)
+                .onSuccess { json ->
+                    onReady("${slug}_backup.json", json)
+                }
+                .onFailure { err ->
+                    ephemeral.update { it.copy(snackbarMessage = err.message ?: "Erro ao exportar JSON.") }
+                }
+        }
+    }
+
+    fun exportCampaignMarkdown(
+        campaignId: String,
+        onReady: (suggestedFileName: String, markdown: String) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val campTitle = uiState.value.campaigns.firstOrNull { it.id == campaignId }?.title ?: "cronica"
+            val slug = sanitizeSlug(campTitle)
+            container.campaignBackupManager.exportCampaignMarkdown(campaignId)
+                .onSuccess { md ->
+                    onReady("${slug}_cronica.md", md)
+                }
+                .onFailure { err ->
+                    ephemeral.update { it.copy(snackbarMessage = err.message ?: "Erro ao exportar Markdown.") }
+                }
+        }
+    }
+
+    fun importCampaignJson(jsonText: String) {
+        viewModelScope.launch {
+            container.campaignBackupManager.importCampaignJson(jsonText)
+                .onSuccess { summary ->
+                    selectedCampaignId.value = summary.campaignId
+                    ephemeral.update {
+                        it.copy(
+                            selectedTab = GrimorioTab.MESA,
+                            pendingRollSession = null,
+                            pendingResolvedRolls = emptyList(),
+                            snackbarMessage = "Campanha \"${summary.title}\" importada (${summary.turnsImported} turnos).",
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    ephemeral.update { it.copy(snackbarMessage = err.message ?: "Erro ao importar backup.") }
+                }
+        }
+    }
+
+    fun notifyFileSaved(labelPtBr: String) {
+        ephemeral.update { it.copy(snackbarMessage = labelPtBr) }
+    }
+
+    fun closeSessionAndAutoBackup() {
+        val campaign = uiState.value.activeCampaign ?: return
+        viewModelScope.launch {
+            ephemeral.update { it.copy(isProcessingTurn = true) }
+            val recap = container.maintenanceCoordinator.buildAnteriormenteRecap(campaign.id)
+            container.campaignBackupManager.closeSessionAndBackup(campaign.id, recap)
+                .onSuccess { summary ->
+                    ephemeral.update {
+                        it.copy(
+                            isProcessingTurn = false,
+                            sessionCloseSummary = summary,
+                            snackbarMessage = "Sessão ${summary.closedSessionNumber} encerrada e salva.",
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    ephemeral.update {
+                        it.copy(
+                            isProcessingTurn = false,
+                            snackbarMessage = err.message ?: "Erro ao encerrar sessão.",
+                        )
+                    }
+                }
+        }
+    }
+
+    fun dismissSessionCloseSummary() {
+        ephemeral.update { it.copy(sessionCloseSummary = null) }
+    }
+
+    fun runAutoBackupQuietly() {
+        val campaign = uiState.value.activeCampaign ?: return
+        viewModelScope.launch {
+            try {
+                container.campaignBackupManager.saveAutoBackupToAppStorage(campaign.id)
+            } catch (_: Throwable) {
+                // Best-effort lifecycle backup
+            }
+        }
+    }
+
+    fun runCoherenceAuditNow() {
+        val campaign = uiState.value.activeCampaign ?: return
+        viewModelScope.launch {
+            ephemeral.update { it.copy(isProcessingTurn = true) }
+            val result = container.coherenceAuditor.runAudit(campaign.id, useAiIfAvailable = true)
+            ephemeral.update {
+                it.copy(
+                    isProcessingTurn = false,
+                    auditIssues = result.issues,
+                    snackbarMessage = if (result.issues.isEmpty()) {
+                        "Auditoria de coerência concluída: nenhuma contradição detectada."
+                    } else {
+                        "Auditoria detectou ${result.issues.size} ponto(s) de atenção."
+                    },
+                )
+            }
+        }
+    }
+
+    fun dismissAuditIssues() {
+        ephemeral.update { it.copy(auditIssues = emptyList()) }
+    }
+
+    private fun sanitizeSlug(raw: String): String {
+        return raw.lowercase()
+            .replace(Regex("[^a-z0-9]+"), "_")
+            .trim('_')
+            .ifBlank { "grimorio" }
+    }
+
+    private fun currentRulesEngine(): RulesEngine? {
+        val pack = uiState.value.activeRuleset ?: return null
+        return RulesEngine(pack, uiState.value.enabledRuleModules, diceEngine)
+    }
+
+    private fun parseCombatState(entity: CombatStateEntity?): CombatTrackerState {
+        if (entity == null) return CombatTrackerState(false, 1, 0, emptyList())
+        val list = try {
+            combatantListAdapter.fromJson(entity.combatantsJson).orEmpty()
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        return CombatTrackerState(
+            isActive = entity.isActive,
+            roundNumber = entity.roundNumber,
+            activeIndex = entity.activeCombatantIndex,
+            combatants = list,
+        )
+    }
+
+    class Factory(private val container: AppContainer) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return GrimorioViewModel(container) as T
+        }
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/ui/GrimorioViewModel.kt =====
+
+
+===== FILE: app/src/main/java/com/example/ui/components/CombatTrackerSheet.kt =====
+package com.example.ui.components
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import com.example.domain.rules.CombatTrackerState
+import com.example.ui.theme.ArcaneEmerald
+import com.example.ui.theme.WaxCrimson
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CombatTrackerSheet(
+    combatState: CombatTrackerState,
+    onStartCombatWithParty: () -> Unit,
+    onAddCombatant: (name: String, isAlly: Boolean, hpMax: Int, ac: Int, initBonus: Int) -> Unit,
+    onNextTurn: () -> Unit,
+    onAdjustHp: (combatantId: String, delta: Int) -> Unit,
+    onEndCombat: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var name by remember { mutableStateOf("") }
+    var hpStr by remember { mutableStateOf("14") }
+    var acStr by remember { mutableStateOf("12") }
+    var initStr by remember { mutableStateOf("1") }
+    var isAlly by remember { mutableStateOf(false) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SectionHeader(
+                title = "Rastreador de Combate",
+                icon = Icons.Filled.Shield,
+                trailing = {
+                    if (combatState.isActive) {
+                        StatusPill("Rodada ${combatState.roundNumber}")
+                    }
+                },
+            )
+
+            if (!combatState.isActive) {
+                GrimorioCard {
+                    Text(
+                        text = "Nenhum combate ativo no momento.",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.secondary,
+                    )
+                    Text(
+                        text = "Inicie a ordem de iniciativa com seu grupo e adicione inimigos.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Button(
+                        onClick = onStartCombatWithParty,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("start_combat_button"),
+                    ) {
+                        Text("Rolar Iniciativa do Grupo")
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Button(
+                        onClick = onNextTurn,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("next_combat_turn_button"),
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Próximo Turno")
+                    }
+                    OutlinedButton(
+                        onClick = onEndCombat,
+                        modifier = Modifier.height(48.dp),
+                    ) {
+                        Icon(Icons.Filled.Close, contentDescription = "Encerrar combate")
+                        Spacer(Modifier.width(4.dp))
+                        Text("Encerrar")
+                    }
+                }
+
+                combatState.combatants.forEachIndexed { idx, entry ->
+                    val isActiveTurn = idx == combatState.activeIndex
+                    GrimorioCard(highlighted = isActiveTurn) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = entry.name,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = if (isActiveTurn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
+                                    )
+                                    if (isActiveTurn) {
+                                        StatusPill("VEZ ATUAL", contentColor = MaterialTheme.colorScheme.primary)
+                                    }
+                                }
+                                Text(
+                                    text = "Iniciativa ${entry.initiative} • CA ${entry.defenseAc} • PV ${entry.hpCurrent}/${entry.hpMax}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = { onAdjustHp(entry.id, -5) }) {
+                                    Text("-5", color = WaxCrimson)
+                                }
+                                TextButton(onClick = { onAdjustHp(entry.id, -1) }) {
+                                    Text("-1", color = WaxCrimson)
+                                }
+                                TextButton(onClick = { onAdjustHp(entry.id, +2) }) {
+                                    Text("+2", color = ArcaneEmerald)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            BrassDivider()
+
+            Text(
+                text = "Adicionar Combatente",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.secondary,
+            )
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("Nome (ex: Sentinela da Névoa)") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = hpStr,
+                    onValueChange = { hpStr = it.filter { c -> c.isDigit() } },
+                    label = { Text("PV") },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = acStr,
+                    onValueChange = { acStr = it.filter { c -> c.isDigit() } },
+                    label = { Text("CA") },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = initStr,
+                    onValueChange = { initStr = it },
+                    label = { Text("Inic.") },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilterChip(
+                    selected = !isAlly,
+                    onClick = { isAlly = false },
+                    label = { Text("Inimigo") },
+                )
+                FilterChip(
+                    selected = isAlly,
+                    onClick = { isAlly = true },
+                    label = { Text("Aliado") },
+                )
+                Spacer(Modifier.weight(1f))
+                Button(
+                    onClick = {
+                        onAddCombatant(
+                            name,
+                            isAlly,
+                            hpStr.toIntOrNull() ?: 12,
+                            acStr.toIntOrNull() ?: 12,
+                            initStr.toIntOrNull() ?: 0,
+                        )
+                        name = ""
+                    },
+                    modifier = Modifier.height(48.dp),
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = null)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Adicionar")
+                }
+            }
+        }
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/ui/components/CombatTrackerSheet.kt =====

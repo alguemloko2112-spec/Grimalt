@@ -1,0 +1,6 @@
+{
+  "name": "Grimório IA",
+  "description": "RPG de mesa solo offline-first em português com Mestre IA autônomo, dados em código, regras modulares e tabelas editáveis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,1691 @@
+[PARTE 7 DE 10 - projeto Grimorio]
+
+===== FILE: app/src/main/java/com/example/ui/components/DiceTraySheet.kt =====
+package com.example.ui.components
+
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Casino
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.domain.dice.AdvantageMode
+import com.example.domain.orchestrator.PendingRollSession
+import com.example.domain.orchestrator.ResolvedRollEntry
+import com.example.ui.UiManualRollDisplay
+import com.example.ui.theme.ArcaneEmerald
+import com.example.ui.theme.WaxCrimson
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun DiceTraySheet(
+    pendingSession: PendingRollSession?,
+    pendingResolvedRolls: List<ResolvedRollEntry>,
+    manualDisplay: UiManualRollDisplay?,
+    hapticsEnabled: Boolean,
+    onRollPending: () -> Unit,
+    onConfirmPendingToMaster: () -> Unit,
+    onRollManual: (expression: String, advantage: AdvantageMode) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        DiceTrayContent(
+            pendingSession = pendingSession,
+            pendingResolvedRolls = pendingResolvedRolls,
+            manualDisplay = manualDisplay,
+            hapticsEnabled = hapticsEnabled,
+            onRollPending = onRollPending,
+            onConfirmPendingToMaster = onConfirmPendingToMaster,
+            onRollManual = onRollManual,
+            onDismiss = onDismiss,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun DiceTrayContent(
+    pendingSession: PendingRollSession?,
+    pendingResolvedRolls: List<ResolvedRollEntry>,
+    manualDisplay: UiManualRollDisplay?,
+    hapticsEnabled: Boolean,
+    onRollPending: () -> Unit,
+    onConfirmPendingToMaster: () -> Unit,
+    onRollManual: (expression: String, advantage: AdvantageMode) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+
+    var customExpr by remember { mutableStateOf("1d20") }
+    var selectedAdv by remember { mutableStateOf(AdvantageMode.NORMAL) }
+    var spinCount by remember { mutableIntStateOf(0) }
+
+    val rotation by animateFloatAsState(
+        targetValue = spinCount * 360f,
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMediumLow),
+        label = "dice_spin",
+    )
+    val bounce by animateFloatAsState(
+        targetValue = if (spinCount % 2 == 1) 1.08f else 1.0f,
+        animationSpec = spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMedium),
+        label = "dice_bounce",
+    )
+
+    Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            SectionHeader(
+                title = if (pendingSession != null) "Rolagem Pedida pelo Mestre" else "Bandeja de Dados",
+                icon = Icons.Filled.Casino,
+                trailing = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Filled.Casino,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .size(28.dp)
+                                .rotate(rotation)
+                                .scale(bounce),
+                        )
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.testTag("close_dice_tray_btn"),
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = "Fechar bandeja")
+                        }
+                    }
+                },
+            )
+
+            if (pendingSession != null) {
+                GrimorioCard(highlighted = true) {
+                    Text(
+                        text = pendingSession.initialNarration,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    BrassDivider()
+                    pendingSession.pendingRolls.forEachIndexed { idx, req ->
+                        val resolved = pendingResolvedRolls.getOrNull(idx)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = req.request.why.ifBlank { "Teste ${req.request.kind}" },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.secondary,
+                                )
+                                Text(
+                                    text = buildString {
+                                        append(req.suggestedExpression)
+                                        req.request.dc?.let { append(" • CD $it") }
+                                        if (req.advantageMode != AdvantageMode.NORMAL) {
+                                            append(" • ${req.advantageMode.name}")
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (resolved != null) {
+                                val badgeColor = when (resolved.outcome.success) {
+                                    true -> ArcaneEmerald
+                                    false -> WaxCrimson
+                                    null -> MaterialTheme.colorScheme.primary
+                                }
+                                StatusPill(
+                                    text = buildString {
+                                        append("${resolved.outcome.rollResult.total}")
+                                        when (resolved.outcome.success) {
+                                            true -> append(" ✓")
+                                            false -> append(" ✕")
+                                            null -> Unit
+                                        }
+                                    },
+                                    contentColor = badgeColor,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (pendingResolvedRolls.isEmpty()) {
+                    Button(
+                        onClick = {
+                            spinCount++
+                            triggerDiceHaptic(context, haptic, hapticsEnabled)
+                            onRollPending()
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("roll_pending_dice_button"),
+                    ) {
+                        Icon(Icons.Filled.Casino, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Rolar Dados Agora")
+                    }
+                } else {
+                    Button(
+                        onClick = onConfirmPendingToMaster,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("confirm_rolls_to_master_button"),
+                    ) {
+                        Icon(Icons.Filled.CheckCircle, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Narrar Desfecho com Estes Números")
+                    }
+                }
+            }
+
+            if (manualDisplay != null) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(
+                        width = 1.5.dp,
+                        color = when {
+                            manualDisplay.isCrit20 -> MaterialTheme.colorScheme.primary
+                            manualDisplay.isCrit1 -> WaxCrimson
+                            else -> MaterialTheme.colorScheme.outline
+                        },
+                    ),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = manualDisplay.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = manualDisplay.total.toString(),
+                            style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.Bold),
+                            color = when {
+                                manualDisplay.isCrit20 -> MaterialTheme.colorScheme.primary
+                                manualDisplay.isCrit1 -> WaxCrimson
+                                else -> MaterialTheme.colorScheme.secondary
+                            },
+                            modifier = Modifier.testTag("dice_result_total"),
+                        )
+                        Text(
+                            text = "${manualDisplay.expression}  •  Dados: [${manualDisplay.diceValues.joinToString(", ")}]  •  Mod: ${if (manualDisplay.modifier >= 0) "+${manualDisplay.modifier}" else manualDisplay.modifier}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (manualDisplay.isCrit20) {
+                            StatusPill("ACERTO CRÍTICO (20 NATURAL)!", contentColor = MaterialTheme.colorScheme.primary)
+                        } else if (manualDisplay.isCrit1) {
+                            StatusPill("FALHA CRÍTICA (1 NATURAL)!", contentColor = WaxCrimson)
+                        }
+                    }
+                }
+            }
+
+            Text(
+                text = "Rolagem Livre",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.secondary,
+            )
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf("1d4", "1d6", "1d8", "1d10", "1d12", "1d20", "1d100").forEach { die ->
+                    OutlinedButton(
+                        onClick = {
+                            customExpr = die
+                            spinCount++
+                            triggerDiceHaptic(context, haptic, hapticsEnabled)
+                            onRollManual(die, selectedAdv)
+                        },
+                        modifier = Modifier.testTag("quick_die_$die"),
+                    ) {
+                        Text(die)
+                    }
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(
+                    AdvantageMode.NORMAL to "Normal",
+                    AdvantageMode.ADVANTAGE to "Vantagem",
+                    AdvantageMode.DISADVANTAGE to "Desvantagem",
+                ).forEach { (mode, label) ->
+                    FilterChip(
+                        selected = selectedAdv == mode,
+                        onClick = { selectedAdv = mode },
+                        label = { Text(label) },
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = customExpr,
+                    onValueChange = { customExpr = it },
+                    label = { Text("Expressão (ex: 2d6+3, 4d6kh3)") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                Button(
+                    onClick = {
+                        spinCount++
+                        triggerDiceHaptic(context, haptic, hapticsEnabled)
+                        onRollManual(customExpr, selectedAdv)
+                    },
+                    modifier = Modifier
+                        .height(54.dp)
+                        .testTag("roll_custom_dice_button"),
+                ) {
+                    Icon(Icons.Filled.AutoAwesome, contentDescription = "Rolar")
+                    Spacer(Modifier.width(4.dp))
+                    Text("Rolar")
+                }
+            }
+        }
+    }
+
+===== END FILE: app/src/main/java/com/example/ui/components/DiceTraySheet.kt =====
+
+
+===== FILE: app/src/main/java/com/example/ui/components/GrimorioDecor.kt =====
+package com.example.ui.components
+
+import android.content.Context
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.unit.dp
+
+@Composable
+fun GrimorioCard(
+    modifier: Modifier = Modifier,
+    highlighted: Boolean = false,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
+    contentPadding: PaddingValues = PaddingValues(16.dp),
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val borderColor = if (highlighted) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.outlineVariant
+    }
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = containerColor),
+        border = BorderStroke(if (highlighted) 1.5.dp else 1.dp, borderColor),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(contentPadding),
+            content = content,
+        )
+    }
+}
+
+@Composable
+fun SectionHeader(
+    title: String,
+    icon: ImageVector? = null,
+    modifier: Modifier = Modifier,
+    trailing: @Composable (() -> Unit)? = null,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.headlineSmall,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.weight(1f),
+        )
+        trailing?.invoke()
+    }
+}
+
+@Composable
+fun BrassDivider(modifier: Modifier = Modifier) {
+    HorizontalDivider(
+        modifier = modifier.padding(vertical = 8.dp),
+        thickness = 1.dp,
+        color = MaterialTheme.colorScheme.outlineVariant,
+    )
+}
+
+@Composable
+fun StatProgressBar(
+    label: String,
+    current: Int,
+    max: Int,
+    barColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val safeMax = max.coerceAtLeast(1)
+    val fraction = (current.toFloat() / safeMax.toFloat()).coerceIn(0f, 1f)
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "$current / $safeMax",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        LinearProgressIndicator(
+            progress = { fraction },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(8.dp),
+            color = barColor,
+            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            strokeCap = StrokeCap.Round,
+        )
+    }
+}
+
+@Composable
+fun StatusPill(
+    text: String,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    contentColor: Color = MaterialTheme.colorScheme.secondary,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = MaterialTheme.shapes.small,
+        color = containerColor,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = contentColor,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+    }
+}
+
+fun formatWorldTimePtBr(totalMinutes: Long): String {
+    val day = (totalMinutes / 1440L) + 1L
+    val rem = totalMinutes % 1440L
+    val hour = (rem / 60L).toString().padStart(2, '0')
+    val min = (rem % 60L).toString().padStart(2, '0')
+    return "Dia $day, $hour:$min"
+}
+
+fun triggerDiceHaptic(context: Context, haptic: HapticFeedback, enabled: Boolean) {
+    if (!enabled) return
+    try {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+            vm?.defaultVibrator?.vibrate(VibrationEffect.createOneShot(45L, VibrationEffect.DEFAULT_AMPLITUDE))
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            @Suppress("DEPRECATION")
+            val v = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            v?.vibrate(VibrationEffect.createOneShot(45L, VibrationEffect.DEFAULT_AMPLITUDE))
+        }
+    } catch (_: Throwable) {
+        // Ignore in headless/Robolectric environments
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/ui/components/GrimorioDecor.kt =====
+
+
+===== FILE: app/src/main/java/com/example/ui/components/OracleAndTablesSheet.kt =====
+package com.example.ui.components
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import com.example.domain.random.OracleLikelihood
+import com.example.domain.random.OracleResult
+import com.example.domain.random.RandomTableCategory
+import com.example.domain.random.RandomTablesAndOracle
+import com.example.domain.random.TableDrawResult
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun OracleAndTablesSheet(
+    lastOracleResult: OracleResult?,
+    lastTableDraw: TableDrawResult?,
+    onConsultOracle: (question: String, likelihood: OracleLikelihood) -> Unit,
+    onDrawTable: (category: RandomTableCategory, culture: String) -> Unit,
+    onInjectIntoNextTurn: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var question by remember { mutableStateOf("") }
+    var likelihood by remember { mutableStateOf(OracleLikelihood.EQUILIBRADO) }
+    var selectedCulture by remember { mutableStateOf("Imperial") }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            SectionHeader(
+                title = "Oráculo Sim/Não",
+                icon = Icons.Filled.AutoFixHigh,
+            )
+
+            OutlinedTextField(
+                value = question,
+                onValueChange = { question = it },
+                label = { Text("Pergunta ao Oráculo (ex: O guarda está subornado?)") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+            )
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                OracleLikelihood.entries.forEach { option ->
+                    FilterChip(
+                        selected = likelihood == option,
+                        onClick = { likelihood = option },
+                        label = { Text("${option.labelPtBr} (${option.targetPercent}%)") },
+                    )
+                }
+            }
+
+            Button(
+                onClick = { onConsultOracle(question, likelihood) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("consult_oracle_button"),
+            ) {
+                Text("Consultar Oráculo (1d100)")
+            }
+
+            if (lastOracleResult != null) {
+                GrimorioCard(highlighted = true) {
+                    Text(
+                        text = lastOracleResult.answer.labelPtBr,
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = "Pergunta: \"${lastOracleResult.question}\" • d100 = ${lastOracleResult.roll100} (${lastOracleResult.likelihood.labelPtBr})",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            onInjectIntoNextTurn(
+                                "Oráculo (${lastOracleResult.question}): ${lastOracleResult.answer.labelPtBr}"
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Injetar no próximo turno")
+                    }
+                }
+            }
+
+            BrassDivider()
+
+            SectionHeader(
+                title = "Tabelas Aleatórias (Anti-Repetição)",
+                icon = Icons.Filled.Explore,
+            )
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf(
+                    RandomTableCategory.ENCOUNTER,
+                    RandomTableCategory.COMPLICATION,
+                    RandomTableCategory.WEATHER,
+                    RandomTableCategory.RUMOR,
+                ).forEach { cat ->
+                    OutlinedButton(
+                        onClick = { onDrawTable(cat, "Geral") },
+                        modifier = Modifier.testTag("draw_table_${cat.name}"),
+                    ) {
+                        Text(cat.labelPtBr)
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                RandomTablesAndOracle.builtInNamesByCulture.keys.forEach { culture ->
+                    FilterChip(
+                        selected = selectedCulture == culture,
+                        onClick = { selectedCulture = culture },
+                        label = { Text(culture) },
+                    )
+                }
+            }
+
+            OutlinedButton(
+                onClick = { onDrawTable(RandomTableCategory.NAME_POOL, selectedCulture) },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Sortear Nome ($selectedCulture)")
+            }
+
+            if (lastTableDraw != null) {
+                GrimorioCard {
+                    Text(
+                        text = "${lastTableDraw.category.labelPtBr} (${lastTableDraw.cultureOrBiome})",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = lastTableDraw.entry,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.secondary,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            onInjectIntoNextTurn(
+                                "${lastTableDraw.category.labelPtBr}: ${lastTableDraw.entry}"
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Injetar no próximo turno")
+                    }
+                }
+            }
+        }
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/ui/components/OracleAndTablesSheet.kt =====
+
+
+===== FILE: app/src/main/java/com/example/ui/screens/CampanhasScreen.kt =====
+package com.example.ui.screens
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoStories
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.FileUpload
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.ui.GrimorioUiState
+import com.example.ui.components.GrimorioCard
+import com.example.ui.components.SectionHeader
+import com.example.ui.components.StatusPill
+import com.example.ui.components.formatWorldTimePtBr
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun CampanhasScreen(
+    state: GrimorioUiState,
+    onOpenSessionZero: () -> Unit,
+    onCreateQuickDemo: () -> Unit,
+    onOpenCampaignWithRecap: (String) -> Unit,
+    onOpenCampaignDirect: (String) -> Unit,
+    onImportCampaignJson: (String) -> Unit = {},
+    onExportCampaignJson: (campaignId: String, onReady: (suggestedFileName: String, content: String) -> Unit) -> Unit = { _, _ -> },
+    onExportCampaignMarkdown: (campaignId: String, onReady: (suggestedFileName: String, content: String) -> Unit) -> Unit = { _, _ -> },
+    onCloseSessionAndBackup: () -> Unit = {},
+    onNotifyFileSaved: (String) -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    var pendingFileContent by remember { mutableStateOf<String?>(null) }
+    var pendingSuccessLabel by remember { mutableStateOf("Arquivo salvo.") }
+
+    val createJsonLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val content = pendingFileContent ?: return@rememberLauncherForActivityResult
+        pendingFileContent = null
+        if (uri != null) {
+            try {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(content.toByteArray(Charsets.UTF_8))
+                }
+                onNotifyFileSaved(pendingSuccessLabel)
+            } catch (t: Throwable) {
+                onNotifyFileSaved("Falha ao gravar arquivo: ${t.message}")
+            }
+        }
+    }
+
+    val createMdLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/markdown")
+    ) { uri ->
+        val content = pendingFileContent ?: return@rememberLauncherForActivityResult
+        pendingFileContent = null
+        if (uri != null) {
+            try {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(content.toByteArray(Charsets.UTF_8))
+                }
+                onNotifyFileSaved(pendingSuccessLabel)
+            } catch (t: Throwable) {
+                onNotifyFileSaved("Falha ao gravar crônica: ${t.message}")
+            }
+        }
+    }
+
+    val openJsonLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                val text = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                    it.readText()
+                }.orEmpty()
+                if (text.isNotBlank()) {
+                    onImportCampaignJson(text)
+                }
+            } catch (t: Throwable) {
+                onNotifyFileSaved("Falha ao ler arquivo: ${t.message}")
+            }
+        }
+    }
+
+    Box(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 760.dp),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item {
+                GrimorioCard(contentPadding = PaddingValues(0.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(155.dp),
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.img_grimoire_hero),
+                            contentDescription = stringResource(R.string.hero_banner_desc),
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(Color.Transparent, MaterialTheme.colorScheme.surfaceContainer)
+                                    )
+                                )
+                        )
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(16.dp),
+                        ) {
+                            Text(
+                                text = "Suas Crônicas",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = "Troque de IA a qualquer momento sem perder história nem fichas.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.secondary,
+                            )
+                        }
+                    }
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Button(
+                            onClick = onOpenSessionZero,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .testTag("new_campaign_session_zero_btn"),
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.new_campaign_cta))
+                        }
+                        FilledTonalButton(
+                            onClick = onCreateQuickDemo,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("quick_demo_campaign_btn"),
+                        ) {
+                            Icon(Icons.Filled.Bolt, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.quick_demo_cta))
+                        }
+                        OutlinedButton(
+                            onClick = { openJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("import_campaign_json_btn"),
+                        ) {
+                            Icon(Icons.Filled.FileUpload, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Importar Campanha (.json)")
+                        }
+                    }
+                }
+            }
+
+            item {
+                SectionHeader(
+                    title = "Campanhas Salvas (${state.campaigns.size})",
+                    icon = Icons.Filled.AutoStories,
+                )
+            }
+
+            if (state.campaigns.isEmpty()) {
+                item {
+                    GrimorioCard {
+                        Text(
+                            text = "Nenhuma crônica iniciada ainda. Use a Sessão Zero para criar um mundo sob medida ou clique em Início Rápido.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            } else {
+                items(state.campaigns, key = { it.id }) { camp ->
+                    val isActive = camp.id == state.activeCampaign?.id
+                    GrimorioCard(
+                        highlighted = isActive,
+                        modifier = Modifier.testTag("campaign_card_${camp.id}"),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = camp.title,
+                                        style = MaterialTheme.typography.titleLarge,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    if (isActive) {
+                                        StatusPill("ATIVA", contentColor = MaterialTheme.colorScheme.primary)
+                                    }
+                                }
+                                Text(
+                                    text = "${camp.genreTone} • ${camp.currentLocationName} • ${formatWorldTimePtBr(camp.worldTimeMinutes)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        if (camp.settingDescription.isNotBlank()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = camp.settingDescription,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { onOpenCampaignWithRecap(camp.id) },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Continuar + Recap")
+                            }
+                            OutlinedButton(
+                                onClick = { onOpenCampaignDirect(camp.id) },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Abrir Mesa")
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    onExportCampaignJson(camp.id) { fileName, json ->
+                                        pendingFileContent = json
+                                        pendingSuccessLabel = "Backup JSON exportado ($fileName)."
+                                        createJsonLauncher.launch(fileName)
+                                    }
+                                },
+                                modifier = Modifier.testTag("export_json_btn_${camp.id}"),
+                            ) {
+                                Icon(Icons.Filled.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Exportar JSON")
+                            }
+                            TextButton(
+                                onClick = {
+                                    onExportCampaignMarkdown(camp.id) { fileName, md ->
+                                        pendingFileContent = md
+                                        pendingSuccessLabel = "Crônica Markdown exportada ($fileName)."
+                                        createMdLauncher.launch(fileName)
+                                    }
+                                },
+                                modifier = Modifier.testTag("export_md_btn_${camp.id}"),
+                            ) {
+                                Icon(Icons.Filled.Description, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Crônica (.md)")
+                            }
+                            if (isActive) {
+                                TextButton(
+                                    onClick = onCloseSessionAndBackup,
+                                    modifier = Modifier.testTag("close_session_btn"),
+                                ) {
+                                    Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Encerrar Sessão")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/ui/screens/CampanhasScreen.kt =====
+
+
+===== FILE: app/src/main/java/com/example/ui/screens/ConfigScreen.kt =====
+package com.example.ui.screens
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.automirrored.filled.Rule
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.db.entities.ProviderKeyEntity
+import com.example.data.prefs.CostTier
+import com.example.domain.llm.ProviderType
+import com.example.domain.rules.RuleModuleFlag
+import com.example.ui.GrimorioUiState
+import com.example.ui.components.BrassDivider
+import com.example.ui.components.GrimorioCard
+import com.example.ui.components.SectionHeader
+import com.example.ui.components.StatusPill
+import com.example.ui.theme.WarningOchre
+import com.example.ui.theme.WaxCrimson
+import kotlin.math.roundToInt
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ConfigScreen(
+    state: GrimorioUiState,
+    onSaveProviderKey: (ProviderType, String, String, Boolean, String, String, Int, Int) -> Unit,
+    onToggleProviderKey: (String, Boolean) -> Unit,
+    onDeleteProviderKey: (String) -> Unit,
+    onBumpKeyPriority: (ProviderKeyEntity, Int, Int) -> Unit,
+    onUpdateCostTier: (CostTier) -> Unit,
+    onUpdateWordLimit: (Int) -> Unit,
+    onToggleRuleModule: (String) -> Unit,
+    onActivateRulesetPack: (String) -> Unit,
+    onImportRulesetJson: (String) -> Unit,
+    onUpdateAutoRoll: (Boolean) -> Unit,
+    onUpdateAccessibility: (Float, Boolean, Boolean) -> Unit,
+    onSelectSubTab: (Int) -> Unit = {},
+    onNavigateToCampaigns: () -> Unit = {},
+    onUpdateKeyModel: (keyId: String, modelId: String) -> Unit = { _, _ -> },
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    var showAddKeyDialog by remember { mutableStateOf(false) }
+    var editingModelKey by remember { mutableStateOf<ProviderKeyEntity?>(null) }
+
+    val rulesetFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val text = try {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            } catch (_: Throwable) {
+                null
+            }
+            if (!text.isNullOrBlank()) {
+                onImportRulesetJson(text)
+            }
+        }
+    }
+
+    val totalTokens = state.callLogs.sumOf { it.promptTokensActual + it.completionTokensActual }
+    val totalUsd = state.callLogs.sumOf { it.estimatedCostUsd }
+
+    Box(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 760.dp),
+        ) {
+            TabRow(selectedTabIndex = state.configSubTab) {
+                Tab(
+                    selected = state.configSubTab == 0,
+                    onClick = { onSelectSubTab(0) },
+                    text = { Text("Ajustes & Chaves") },
+                    modifier = Modifier.testTag("config_subtab_settings"),
+                )
+                Tab(
+                    selected = state.configSubTab == 1,
+                    onClick = { onSelectSubTab(1) },
+                    text = { Text("Guia de Uso") },
+                    modifier = Modifier.testTag("config_subtab_guide"),
+                )
+            }
+
+            if (state.configSubTab == 1) {
+                GuiaContent(
+                    hasActiveKey = state.providerKeys.any { it.isEnabled },
+                    hasActiveCampaign = state.activeCampaign != null,
+                    onGoToKeysSetup = { onSelectSubTab(0) },
+                    onGoToCampaigns = onNavigateToCampaigns,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+            // Section 1: Provider Keys
+            item {
+                GrimorioCard {
+                    SectionHeader(
+                        title = "Chaves de IA & Failover",
+                        icon = Icons.Filled.Key,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Filled.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text(
+                            text = "Armazenamento cifrado no Android Keystore (AES-256-GCM). Se uma chave falhar ou atingir cota (429), o roteador alterna automaticamente.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Button(
+                        onClick = { showAddKeyDialog = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("add_provider_key_btn"),
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Adicionar Chave / Provedor")
+                    }
+
+                    if (state.providerKeys.isNotEmpty()) {
+                        BrassDivider()
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            state.providerKeys.forEach { key ->
+                                GrimorioCard(
+                                    highlighted = key.isEnabled,
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "${key.label} (${key.providerType})",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = MaterialTheme.colorScheme.secondary,
+                                            )
+                                            Text(
+                                                text = "Modelo: ${key.defaultModelId}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                            Text(
+                                                text = "Prioridade Narração #${key.narrationPriority} • Manutenção #${key.maintenancePriority}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            key.disabledReason?.let { reason ->
+                                                Spacer(Modifier.height(4.dp))
+                                                StatusPill(reason, contentColor = WaxCrimson)
+                                            }
+                                        }
+                                        Switch(
+                                            checked = key.isEnabled,
+                                            onCheckedChange = { onToggleProviderKey(key.id, it) },
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        IconButton(onClick = { onBumpKeyPriority(key, -1, 0) }) {
+                                            Icon(Icons.Filled.ArrowUpward, contentDescription = "Subir prioridade")
+                                        }
+                                        IconButton(onClick = { onBumpKeyPriority(key, +1, 0) }) {
+                                            Icon(Icons.Filled.ArrowDownward, contentDescription = "Descer prioridade")
+                                        }
+                                        TextButton(onClick = { editingModelKey = key }) {
+                                            Icon(Icons.Filled.Edit, contentDescription = null)
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Modelo")
+                                        }
+                                        Spacer(Modifier.weight(1f))
+                                        IconButton(onClick = { onDeleteProviderKey(key.id) }) {
+                                            Icon(Icons.Filled.Delete, contentDescription = "Excluir chave")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Section 2: Cost & Context Budget
+            item {
+                GrimorioCard {
+                    SectionHeader(
+                        title = "Orçamento de Tokens & Consumo",
+                        icon = Icons.Filled.Tune,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CostTier.entries.forEach { tier ->
+                            FilterChip(
+                                selected = state.preferences.costTier == tier,
+                                onClick = { onUpdateCostTier(tier) },
+                                label = { Text("${tier.labelPtBr} (${tier.inputBudgetTokens})") },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Limite de palavras por narração: ${state.preferences.narrationWordLimit}",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Slider(
+                        value = state.preferences.narrationWordLimit.toFloat(),
+                        onValueChange = { onUpdateWordLimit(it.roundToInt()) },
+                        valueRange = 80f..400f,
+                    )
+                    BrassDivider()
+                    Text(
+                        text = "Histórico recente: ${state.callLogs.size} chamadas • $totalTokens tokens • US$ ${"%.4f".format(totalUsd)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            // Section 3: Modular d20 Rules & JSON Import
+            item {
+                GrimorioCard {
+                    SectionHeader(
+                        title = "Regras Modulares d20 & Pacotes JSON",
+                        icon = Icons.AutoMirrored.Filled.Rule,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    if (state.activeCampaign != null) {
+                        Text(
+                            text = "Aspectos da campanha \"${state.activeCampaign.title}\":",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        RuleModuleFlag.entries.forEach { flag ->
+                            val enabled = flag.id in state.enabledRuleModules
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(flag.labelPtBr, style = MaterialTheme.typography.titleMedium)
+                                    Text(flag.descriptionPtBr, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Switch(
+                                    checked = enabled,
+                                    enabled = flag != RuleModuleFlag.CLASSIC_D20,
+                                    onCheckedChange = { onToggleRuleModule(flag.id) },
+                                )
+                            }
+                        }
+                        BrassDivider()
+                    }
+
+                    Text("Pacotes instalados (${state.rulesetPacks.size}):", style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.height(6.dp))
+                    state.rulesetPacks.forEach { pack ->
+                        val active = pack.id == state.activeRulesetId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("${pack.name} (v${pack.version})", style = MaterialTheme.typography.bodyMedium)
+                            }
+                            if (active) {
+                                StatusPill("Em uso", contentColor = MaterialTheme.colorScheme.primary)
+                            } else if (state.activeCampaign != null) {
+                                OutlinedButton(onClick = { onActivateRulesetPack(pack.id) }) {
+                                    Text("Ativar")
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { rulesetFileLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("import_ruleset_json_btn"),
+                    ) {
+                        Icon(Icons.Filled.UploadFile, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.import_ruleset_cta))
+                    }
+                }
+            }
+
+            // Section 4: Mesa & Accessibility
+            item {
+                GrimorioCard {
+                    SectionHeader(
+                        title = "Mesa & Acessibilidade",
+                        icon = Icons.Filled.Tune,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Rolar dados automaticamente", style = MaterialTheme.typography.titleMedium)
+                            Text("Pula a bandeja interativa quando o Mestre pede testes.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = state.preferences.autoRollDice, onCheckedChange = onUpdateAutoRoll)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Vibração ao rolar dados", style = MaterialTheme.typography.titleMedium)
+                        }
+                        Switch(
+                            checked = state.preferences.hapticsEnabled,
+                            onCheckedChange = {
+                                onUpdateAccessibility(state.preferences.fontScaleMultiplier, state.preferences.highContrast, it)
+                            },
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Alto contraste", style = MaterialTheme.typography.titleMedium)
+                        }
+                        Switch(
+                            checked = state.preferences.highContrast,
+                            onCheckedChange = {
+                                onUpdateAccessibility(state.preferences.fontScaleMultiplier, it, state.preferences.hapticsEnabled)
+                            },
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Tamanho da fonte: ${"%.2f".format(state.preferences.fontScaleMultiplier)}x",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Slider(
+                        value = state.preferences.fontScaleMultiplier,
+                        onValueChange = {
+                            onUpdateAccessibility(it, state.preferences.highContrast, state.preferences.hapticsEnabled)
+                        },
+                        valueRange = 0.85f..1.40f,
+                    )
+                }
+            }
+        }
+            }
+        }
+    }
+
+    if (showAddKeyDialog) {
+        AddProviderKeyDialog(
+            nextPriority = state.providerKeys.size + 1,
+            onDismiss = { showAddKeyDialog = false },
+            onSave = { type, label, url, localHttp, apiKey, model, narPrio, maintPrio ->
+                onSaveProviderKey(type, label, url, localHttp, apiKey, model, narPrio, maintPrio)
+                showAddKeyDialog = false
+            },
+        )
+    }
+
+    editingModelKey?.let { keyToEdit ->
+        EditModelDialog(
+            keyEntity = keyToEdit,
+            onDismiss = { editingModelKey = null },
+            onSave = { newModel ->
+                onUpdateKeyModel(keyToEdit.id, newModel)
+                editingModelKey = null
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EditModelDialog(
+    keyEntity: ProviderKeyEntity,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
+    val providerType = ProviderType.entries.firstOrNull { it.name == keyEntity.providerType }
+    var modelId by remember(keyEntity.id) { mutableStateOf(keyEntity.defaultModelId) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Trocar Modelo (${keyEntity.label})") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = modelId,
+                    onValueChange = { modelId = it },
+                    label = { Text("ID do modelo") },
+                    singleLine = true,
+                )
+                if (providerType != null && providerType.recommendedModels.isNotEmpty()) {
+                    Text(
+                        text = "Modelos recomendados:",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        providerType.recommendedModels.forEach { preset ->
+                            FilterChip(
+                                selected = modelId.trim() == preset,
+                                onClick = { modelId = preset },
+                                label = { Text(preset) },
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(modelId) },
+                enabled = modelId.isNotBlank(),
+            ) {
+                Text("Salvar Modelo")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
+        },
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AddProviderKeyDialog(
+    nextPriority: Int,
+    onDismiss: () -> Unit,
+    onSave: (ProviderType, String, String, Boolean, String, String, Int, Int) -> Unit,
+) {
+    var selectedType by remember { mutableStateOf(ProviderType.GEMINI) }
+    var label by remember { mutableStateOf(ProviderType.GEMINI.displayName) }
+    var baseUrl by remember { mutableStateOf(ProviderType.GEMINI.defaultBaseUrl) }
+    var modelId by remember { mutableStateOf(ProviderType.GEMINI.defaultNarrationModel) }
+    var apiKey by remember { mutableStateOf("") }
+    var allowLocalHttp by remember { mutableStateOf(false) }
+
+    val isHttp = baseUrl.trim().lowercase().startsWith("http://")
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Nova Chave de Provedor") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    ProviderType.entries.forEach { type ->
+                        FilterChip(
+                            selected = selectedType == type,
+                            onClick = {
+                                selectedType = type
+                                label = type.displayName
+                                baseUrl = type.defaultBaseUrl
+                                modelId = type.defaultNarrationModel
+                            },
+                            label = { Text(type.displayName) },
+                        )
+                    }
+                }
+                OutlinedTextField(value = label, onValueChange = { label = it }, label = { Text("Apelido") }, singleLine = true)
+                OutlinedTextField(value = modelId, onValueChange = { modelId = it }, label = { Text("Modelo padrão") }, singleLine = true)
+                if (selectedType.recommendedModels.isNotEmpty()) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        selectedType.recommendedModels.forEach { preset ->
+                            FilterChip(
+                                selected = modelId.trim() == preset,
+                                onClick = { modelId = preset },
+                                label = { Text(preset) },
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, label = { Text("URL Base") }, singleLine = true)
+                OutlinedTextField(
+                    value = apiKey,
+                    onValueChange = { apiKey = it },
+                    label = { Text("Chave API (ou 'ollama' para local)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                )
+                if (isHttp) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = allowLocalHttp, onCheckedChange = { allowLocalHttp = it })
+                        Text(
+                            text = "Autorizar HTTP local (Ollama/LM Studio na rede local)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = WarningOchre,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(selectedType, label, baseUrl, allowLocalHttp, apiKey, modelId, nextPriority, nextPriority)
+                },
+                enabled = apiKey.isNotBlank() && (!isHttp || allowLocalHttp),
+            ) {
+                Text("Salvar no Cofre")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
+        },
+    )
+}
+
+===== END FILE: app/src/main/java/com/example/ui/screens/ConfigScreen.kt =====

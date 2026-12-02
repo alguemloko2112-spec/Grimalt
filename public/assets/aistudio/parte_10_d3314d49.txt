@@ -1,0 +1,1672 @@
+[PARTE 10 DE 10 - projeto Grimorio]
+
+===== FILE: app/src/test/java/com/example/domain/ProviderPayloadCodecTest.kt =====
+package com.example.domain
+
+import com.example.domain.llm.CapabilityMatrix
+import com.example.domain.llm.ChatTurnMessage
+import com.example.domain.llm.LlmRequestPayload
+import com.example.domain.llm.ParsedProviderBody
+import com.example.domain.llm.ProviderPayloadCodec
+import com.example.domain.llm.ProviderType
+import com.example.domain.llm.TaskRole
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ProviderPayloadCodecTest {
+
+    private val codec = ProviderPayloadCodec()
+
+    private fun sampleRequest(history: List<ChatTurnMessage> = listOf(
+        ChatTurnMessage("user", "Abro a porta."),
+        ChatTurnMessage("assistant", "A sala cheira a mofo."),
+    )) = LlmRequestPayload(
+        taskRole = TaskRole.NARRATION,
+        systemPromptPrefix = "SYSTEM_PREFIX_ESTAVEL",
+        dynamicMemoryContext = "MEMORIA_ATUAL",
+        historyMessages = history,
+        userPrompt = "Examino o altar.",
+        maxOutputTokens = 700,
+        temperature = 0.7,
+    )
+
+    @Test
+    fun `gemini uses model role and x-goog-api-key header`() {
+        val caps = CapabilityMatrix.resolve(ProviderType.GEMINI, "gemini-2.5-pro")
+        val req = codec.buildRequest(
+            providerType = ProviderType.GEMINI,
+            baseUrl = ProviderType.GEMINI.defaultBaseUrl,
+            apiKey = "gem-secret",
+            modelId = "gemini-2.5-pro",
+            request = sampleRequest(),
+            capabilities = caps,
+        )
+        assertTrue(req.url.endsWith("/models/gemini-2.5-pro:generateContent"))
+        assertEquals("gem-secret", req.headers["x-goog-api-key"])
+        assertTrue(req.jsonBody.contains("\"role\":\"model\""))
+        assertFalse(req.jsonBody.contains("\"role\":\"assistant\""))
+
+        val parsed = codec.parseResponse(
+            ProviderType.GEMINI,
+            """{"candidates":[{"content":{"parts":[{"text":"Você encontra um cálice."}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":120,"candidatesTokenCount":30,"cachedContentTokenCount":40}}""",
+        )
+        assertTrue(parsed is ParsedProviderBody.Success)
+        val ok = parsed as ParsedProviderBody.Success
+        assertEquals("Você encontra um cálice.", ok.text)
+        assertEquals(40, ok.cachedTokens)
+    }
+
+    @Test
+    fun `claude merges consecutive same-role turns and attaches cache_control`() {
+        val caps = CapabilityMatrix.resolve(ProviderType.CLAUDE, "claude-sonnet-4-20250514")
+        val nonAlternating = sampleRequest(
+            history = listOf(
+                ChatTurnMessage("user", "Olho ao redor."),
+                ChatTurnMessage("user", "Pego a tocha."),
+            )
+        )
+        val req = codec.buildRequest(
+            providerType = ProviderType.CLAUDE,
+            baseUrl = ProviderType.CLAUDE.defaultBaseUrl,
+            apiKey = "sk-ant-123",
+            modelId = "claude-sonnet-4-20250514",
+            request = nonAlternating,
+            capabilities = caps,
+        )
+        assertEquals("sk-ant-123", req.headers["x-api-key"])
+        assertTrue(req.jsonBody.contains("\"cache_control\":{\"type\":\"ephemeral\"}"))
+        // All consecutive user messages merged into 1 user message
+        val userCount = Regex(""""role":"user"""").findAll(req.jsonBody).count()
+        assertEquals(1, userCount)
+
+        val parsed = codec.parseResponse(
+            ProviderType.CLAUDE,
+            """{"content":[{"type":"text","text":"A chama revela runas."}],"stop_reason":"end_turn","usage":{"input_tokens":150,"output_tokens":25,"cache_read_input_tokens":80}}""",
+        )
+        assertTrue(parsed is ParsedProviderBody.Success)
+        assertEquals(80, (parsed as ParsedProviderBody.Success).cachedTokens)
+    }
+
+    @Test
+    fun `reasoning models omit temperature and fold system prompt when unsupported`() {
+        val caps = CapabilityMatrix.resolve(ProviderType.OPENAI, "o1-mini")
+        assertFalse(caps.supportsTemperature)
+        assertFalse(caps.supportsSystemRole)
+
+        val req = codec.buildRequest(
+            providerType = ProviderType.OPENAI,
+            baseUrl = ProviderType.OPENAI.defaultBaseUrl,
+            apiKey = "sk-openai",
+            modelId = "o1-mini",
+            request = sampleRequest(emptyList()),
+            capabilities = caps,
+        )
+        assertFalse(req.jsonBody.contains("\"temperature\""))
+        assertTrue(req.jsonBody.contains("\"max_completion_tokens\""))
+        assertFalse(req.jsonBody.contains("\"role\":\"system\""))
+        assertTrue(req.jsonBody.contains("SYSTEM_PREFIX_ESTAVEL"))
+    }
+}
+
+===== END FILE: app/src/test/java/com/example/domain/ProviderPayloadCodecTest.kt =====
+
+
+===== FILE: app/src/test/java/com/example/domain/ProviderRouterFailoverTest.kt =====
+package com.example.domain
+
+import com.example.domain.context.TokenEstimator
+import com.example.domain.llm.LlmRequestPayload
+import com.example.domain.llm.OkHttpLlmTransport
+import com.example.domain.llm.ProviderKeyStore
+import com.example.domain.llm.ProviderRouter
+import com.example.domain.llm.ProviderType
+import com.example.domain.llm.RoutableProviderKey
+import com.example.domain.llm.RouterCallLogEntry
+import com.example.domain.llm.RouterOutcome
+import com.example.domain.llm.TaskRole
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.util.concurrent.TimeUnit
+
+class ProviderRouterFailoverTest {
+
+    private lateinit var server1: MockWebServer
+    private lateinit var server2: MockWebServer
+
+    @Before
+    fun setUp() {
+        server1 = MockWebServer().apply { start() }
+        server2 = MockWebServer().apply { start() }
+    }
+
+    @After
+    fun tearDown() {
+        server1.shutdown()
+        server2.shutdown()
+    }
+
+    private class FakeKeyStore(initial: List<RoutableProviderKey>) : ProviderKeyStore {
+        val keys = initial.associateBy { it.id }.toMutableMap()
+        val disabledReasons = mutableMapOf<String, String>()
+        val cooldowns = mutableMapOf<String, Long>()
+        val logs = mutableListOf<RouterCallLogEntry>()
+
+        override suspend fun listKeysForTask(taskRole: TaskRole): List<RoutableProviderKey> =
+            keys.values.toList()
+
+        override suspend fun markCooldown(keyId: String, cooldownUntilEpochMs: Long, consecutiveFailures: Int) {
+            cooldowns[keyId] = cooldownUntilEpochMs
+            keys[keyId]?.let {
+                keys[keyId] = it.copy(cooldownUntilEpochMs = cooldownUntilEpochMs, consecutiveFailures = consecutiveFailures)
+            }
+        }
+
+        override suspend fun disableKey(keyId: String, reasonPtBr: String) {
+            disabledReasons[keyId] = reasonPtBr
+            keys[keyId]?.let { keys[keyId] = it.copy(isEnabled = false) }
+        }
+
+        override suspend fun resetHealth(keyId: String) {
+            keys[keyId]?.let { keys[keyId] = it.copy(consecutiveFailures = 0, cooldownUntilEpochMs = 0L) }
+        }
+
+        override suspend fun recordCallLog(entry: RouterCallLogEntry) {
+            logs += entry
+        }
+    }
+
+    private fun testTransport(): OkHttpLlmTransport = OkHttpLlmTransport(
+        OkHttpClient.Builder()
+            .connectTimeout(500, TimeUnit.MILLISECONDS)
+            .readTimeout(500, TimeUnit.MILLISECONDS)
+            .build()
+    )
+
+    private fun keyFor(
+        id: String,
+        server: MockWebServer,
+        type: ProviderType = ProviderType.OPENAI_COMPATIBLE,
+        model: String = "gpt-4o-mini",
+        priority: Int = 1,
+    ) = RoutableProviderKey(
+        id = id,
+        providerType = type,
+        label = "Chave-$id",
+        baseUrl = server.url("/v1").toString().trimEnd('/'),
+        allowLocalHttp = true,
+        apiKeyPlaintext = "sk-$id",
+        modelId = model,
+        narrationPriority = priority,
+        maintenancePriority = priority,
+        isEnabled = true,
+        cooldownUntilEpochMs = 0L,
+        consecutiveFailures = 0,
+    )
+
+    private fun openAiOkJson(text: String, promptTokens: Int = 200) = """
+        {"choices":[{"message":{"role":"assistant","content":"$text"},"finish_reason":"stop"}],"usage":{"prompt_tokens":$promptTokens,"completion_tokens":40}}
+    """.trimIndent()
+
+    @Test
+    fun `429 puts first key on Retry-After cooldown and fails over to second provider`() = runBlocking {
+        server1.enqueue(MockResponse().setResponseCode(429).addHeader("Retry-After", "45").setBody("rate limit"))
+        server2.enqueue(MockResponse().setResponseCode(200).setBody(openAiOkJson("Sombra respondeu.")))
+
+        val store = FakeKeyStore(listOf(keyFor("k1", server1, priority = 1), keyFor("k2", server2, priority = 2)))
+        var now = 1_000_000L
+        val router = ProviderRouter(store, testTransport(), clockMs = { now })
+
+        val outcome = router.execute("c1", "s1", "t1", TaskRole.NARRATION) { _, _ ->
+            LlmRequestPayload(TaskRole.NARRATION, "SYS", "MEM", emptyList(), "Ação")
+        }
+
+        assertTrue(outcome is RouterOutcome.Success)
+        assertEquals("Sombra respondeu.", (outcome as RouterOutcome.Success).response.text)
+        assertEquals(now + 45_000L, store.cooldowns["k1"])
+        assertEquals(2, store.logs.size)
+    }
+
+    @Test
+    fun `401 disables unauthorized key and fails over`() = runBlocking {
+        server1.enqueue(MockResponse().setResponseCode(401).setBody("invalid key"))
+        server2.enqueue(MockResponse().setResponseCode(200).setBody(openAiOkJson("Fallback ok.")))
+
+        val store = FakeKeyStore(listOf(keyFor("k1", server1, priority = 1), keyFor("k2", server2, priority = 2)))
+        val router = ProviderRouter(store, testTransport())
+
+        val outcome = router.execute("c1", "s1", "t1", TaskRole.NARRATION) { _, _ ->
+            LlmRequestPayload(TaskRole.NARRATION, "SYS", "MEM", emptyList(), "Ação")
+        }
+
+        assertTrue(outcome is RouterOutcome.Success)
+        assertFalse(store.keys["k1"]!!.isEnabled)
+        assertTrue(store.disabledReasons["k1"]!!.contains("401"))
+    }
+
+    @Test
+    fun `503 and timeout retry once before failing over to next provider`() = runBlocking {
+        server1.enqueue(MockResponse().setResponseCode(503).setBody("unavailable"))
+        server1.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        server2.enqueue(MockResponse().setResponseCode(200).setBody(openAiOkJson("Recuperado no backup.")))
+
+        val store = FakeKeyStore(listOf(keyFor("k1", server1, priority = 1), keyFor("k2", server2, priority = 2)))
+        val router = ProviderRouter(store, testTransport())
+
+        val outcome = router.execute("c1", "s1", "t1", TaskRole.NARRATION) { _, _ ->
+            LlmRequestPayload(TaskRole.NARRATION, "SYS", "MEM", emptyList(), "Ação")
+        }
+
+        assertTrue(outcome is RouterOutcome.Success)
+        assertEquals(2, server1.requestCount)
+        assertEquals(1, server2.requestCount)
+    }
+
+    @Test
+    fun `400 context too large shrinks context and retries same provider`() = runBlocking {
+        server1.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":{"code":"context_length_exceeded"}}"""))
+        server1.enqueue(MockResponse().setResponseCode(200).setBody(openAiOkJson("Com contexto menor.", promptTokens = 300)))
+
+        val store = FakeKeyStore(listOf(keyFor("k1", server1, priority = 1)))
+        val estimator = TokenEstimator()
+        val router = ProviderRouter(store, testTransport(), tokenEstimator = estimator)
+
+        val seenFactors = mutableListOf<Double>()
+        val outcome = router.execute("c1", "s1", "t1", TaskRole.NARRATION) { _, shrinkFactor ->
+            seenFactors += shrinkFactor
+            LlmRequestPayload(TaskRole.NARRATION, "SYS", "MEM".repeat((100 * shrinkFactor).toInt()), emptyList(), "Ação")
+        }
+
+        assertTrue(outcome is RouterOutcome.Success)
+        assertEquals(listOf(1.0, 0.60), seenFactors)
+        assertEquals(2, server1.requestCount)
+    }
+
+    @Test
+    fun `content block fails over and all failed queues pending action`() = runBlocking {
+        server1.enqueue(MockResponse().setResponseCode(200).setBody("""{"choices":[{"message":{"role":"assistant","content":""},"finish_reason":"content_filter"}]}"""))
+        server2.enqueue(MockResponse().setResponseCode(500).setBody("err"))
+        server2.enqueue(MockResponse().setResponseCode(500).setBody("err"))
+
+        val store = FakeKeyStore(listOf(keyFor("k1", server1, priority = 1), keyFor("k2", server2, priority = 2)))
+        val router = ProviderRouter(store, testTransport())
+
+        val outcome = router.execute("c1", "s1", "t1", TaskRole.NARRATION) { _, _ ->
+            LlmRequestPayload(TaskRole.NARRATION, "SYS", "MEM", emptyList(), "Ação")
+        }
+
+        assertTrue(outcome is RouterOutcome.AllFailed)
+        assertTrue((outcome as RouterOutcome.AllFailed).shouldQueuePendingAction)
+        assertEquals("CONTENT_BLOCK", store.logs.first().status)
+    }
+
+    @Test
+    fun `503 on SSE stream falls back to non-streaming endpoint and succeeds`() = runBlocking {
+        server1.enqueue(
+            MockResponse().setResponseCode(503).setBody(
+                """{"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}"""
+            )
+        )
+        server1.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {"candidates":[{"content":{"parts":[{"text":"A névoa se dissipa."}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":50,"candidatesTokenCount":12}}
+                """.trimIndent()
+            )
+        )
+
+        val geminiKey = RoutableProviderKey(
+            id = "g1",
+            providerType = ProviderType.GEMINI,
+            label = "Gemini Free",
+            baseUrl = server1.url("/v1beta").toString().trimEnd('/'),
+            allowLocalHttp = true,
+            apiKeyPlaintext = "AIza-test",
+            modelId = "gemini-2.5-flash",
+            narrationPriority = 1,
+            maintenancePriority = 1,
+            isEnabled = true,
+            cooldownUntilEpochMs = 0L,
+            consecutiveFailures = 0,
+        )
+        val store = FakeKeyStore(listOf(geminiKey))
+        val router = ProviderRouter(store, testTransport(), retryDelayMs = 10L)
+        val streamedDeltas = mutableListOf<String>()
+
+        val outcome = router.execute(
+            campaignId = "c1",
+            sessionId = "s1",
+            turnId = "t1",
+            taskRole = TaskRole.NARRATION,
+            onStreamDelta = { streamedDeltas += it },
+        ) { _, _ ->
+            LlmRequestPayload(TaskRole.NARRATION, "SYS", "MEM", emptyList(), "Ação")
+        }
+
+        assertTrue(outcome is RouterOutcome.Success)
+        assertEquals("A névoa se dissipa.", (outcome as RouterOutcome.Success).response.text)
+        assertEquals(2, server1.requestCount)
+        val req1 = server1.takeRequest()
+        val req2 = server1.takeRequest()
+        assertTrue(req1.path!!.contains("streamGenerateContent"))
+        assertTrue(req2.path!!.contains(":generateContent"))
+    }
+
+    @Test
+    fun `single key in short transient cooldown allows manual retry and surfaces 503 message`() = runBlocking {
+        val coolingKey = keyFor("k1", server1, priority = 1).copy(
+            cooldownUntilEpochMs = 1_008_000L,
+            consecutiveFailures = 1,
+        )
+        server1.enqueue(
+            MockResponse().setResponseCode(503).setBody(
+                """{"error":{"message":"Model overloaded right now"}}"""
+            )
+        )
+        server1.enqueue(
+            MockResponse().setResponseCode(503).setBody(
+                """{"error":{"message":"Model overloaded right now"}}"""
+            )
+        )
+
+        val store = FakeKeyStore(listOf(coolingKey))
+        val router = ProviderRouter(store, testTransport(), clockMs = { 1_000_000L }, retryDelayMs = 10L)
+
+        val outcome = router.execute("c1", "s1", "t1", TaskRole.NARRATION) { _, _ ->
+            LlmRequestPayload(TaskRole.NARRATION, "SYS", "MEM", emptyList(), "Ação")
+        }
+
+        assertTrue(outcome is RouterOutcome.AllFailed)
+        val failed = outcome as RouterOutcome.AllFailed
+        assertTrue(failed.lastErrorPtBr.contains("HTTP 503"))
+        assertTrue(failed.lastErrorPtBr.contains("Model overloaded right now"))
+        assertEquals(2, server1.requestCount)
+    }
+}
+
+
+===== END FILE: app/src/test/java/com/example/domain/ProviderRouterFailoverTest.kt =====
+
+
+===== FILE: app/src/test/java/com/example/domain/ProviderUrlPolicyTest.kt =====
+package com.example.domain
+
+import com.example.domain.llm.ProviderUrlPolicy
+import com.example.domain.llm.UrlValidationResult
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ProviderUrlPolicyTest {
+
+    @Test
+    fun `enforces https for remote hosts and explicit opt-in for local http`() {
+        assertTrue(
+            ProviderUrlPolicy.validate("http://api.openai.com/v1", allowLocalHttp = true)
+                is UrlValidationResult.Rejected
+        )
+        assertTrue(
+            ProviderUrlPolicy.validate("https://api.openai.com/v1", allowLocalHttp = false)
+                is UrlValidationResult.Valid
+        )
+        assertTrue(
+            ProviderUrlPolicy.validate("http://192.168.1.40:11434/v1", allowLocalHttp = false)
+                is UrlValidationResult.Rejected
+        )
+        assertTrue(
+            ProviderUrlPolicy.validate("http://192.168.1.40:11434/v1", allowLocalHttp = true)
+                is UrlValidationResult.Valid
+        )
+        assertTrue(
+            ProviderUrlPolicy.validate("http://localhost:11434/v1", allowLocalHttp = true)
+                is UrlValidationResult.Valid
+        )
+    }
+}
+
+===== END FILE: app/src/test/java/com/example/domain/ProviderUrlPolicyTest.kt =====
+
+
+===== FILE: app/src/test/java/com/example/domain/RandomTablesAndOracleTest.kt =====
+package com.example.domain
+
+import com.example.domain.dice.DiceEngine
+import com.example.domain.random.OracleLikelihood
+import com.example.domain.random.RandomTableCategory
+import com.example.domain.random.RandomTablesAndOracle
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RandomTablesAndOracleTest {
+
+    @Test
+    fun `oracle respects likelihood thresholds`() {
+        val lowRoll = RandomTablesAndOracle(DiceEngine { 0 }) // rolls 1 on 1d100
+        val highRoll = RandomTablesAndOracle(DiceEngine { 99 }) // rolls 100 on 1d100
+
+        val likelyYes = lowRoll.consultOracle("O guarda está distraído?", OracleLikelihood.PROVAVEL)
+        assertEquals(1, likelyYes.roll100)
+        assertTrue(likelyYes.answer.name.startsWith("SIM"))
+
+        val unlikelyNo = highRoll.consultOracle("Há um tesouro escondido?", OracleLikelihood.IMPROVAVEL)
+        assertEquals(100, unlikelyNo.roll100)
+        assertTrue(unlikelyNo.answer.name.startsWith("NAO"))
+    }
+
+    @Test
+    fun `random table draw avoids recently used entries until exhausted`() {
+        val tables = RandomTablesAndOracle(DiceEngine { 0 })
+        val pool = listOf("Aldo", "Breno", "Caio")
+        val first = tables.drawAvoidingRepeats(RandomTableCategory.NAME_POOL, "Imperial", pool, emptyList())
+        assertEquals("Aldo", first.entry)
+
+        val second = tables.drawAvoidingRepeats(RandomTableCategory.NAME_POOL, "Imperial", pool, first.updatedRecentlyUsed)
+        assertFalse(second.entry == "Aldo")
+        assertEquals("Breno", second.entry)
+    }
+}
+
+===== END FILE: app/src/test/java/com/example/domain/RandomTablesAndOracleTest.kt =====
+
+
+===== FILE: app/src/test/java/com/example/domain/RulesEngineTest.kt =====
+package com.example.domain
+
+import com.example.domain.dice.DiceEngine
+import com.example.domain.rules.CharacterSheetState
+import com.example.domain.rules.CombatantEntry
+import com.example.domain.rules.InventoryEntry
+import com.example.domain.rules.RuleModuleFlag
+import com.example.domain.rules.RulesEngine
+import com.example.domain.rules.RulesetLoadResult
+import com.example.domain.rules.RulesetLoader
+import com.example.domain.rules.WoundSeverity
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RulesEngineTest {
+
+    private val loader = RulesetLoader()
+    private val defaultRuleset = loader.loadDefault()
+
+    private fun sampleSheet(hpCurrent: Int = 20, hpMax: Int = 20): CharacterSheetState = CharacterSheetState(
+        id = "pc-1",
+        name = "Aldric",
+        level = 1,
+        hpCurrent = hpCurrent,
+        hpMax = hpMax,
+        baseDefense = 12,
+        stressCurrent = 3,
+        stressMax = 10,
+        attributes = mapOf("FOR" to 14, "DES" to 16, "CON" to 12, "INT" to 10, "SAB" to 12, "CAR" to 8),
+        proficientSkills = setOf("furtividade", "percepcao"),
+        wounds = emptyList(),
+        conditions = emptySet(),
+        gold = 50,
+    )
+
+    @Test
+    fun `custom ruleset import validates attributes and skills`() {
+        val invalidJson = """
+            {
+              "id": "custom_1",
+              "name": "Custom",
+              "version": "1.0",
+              "description": "Teste",
+              "attributes": [{ "code": "FOR", "name": "Força" }],
+              "skills": [{ "id": "magia", "name": "Magia", "attribute": "INT" }],
+              "defenseAttribute": "FOR"
+            }
+        """.trimIndent()
+        val result = loader.parseAndValidate(invalidJson)
+        assertTrue(result is RulesetLoadResult.Error)
+
+        val validExported = loader.toJson(defaultRuleset)
+        assertTrue(loader.parseAndValidate(validExported) is RulesetLoadResult.Success)
+    }
+
+    @Test
+    fun `wounds and stress modules respect campaign toggle flags`() {
+        val grimdarkEngine = RulesEngine(
+            ruleset = defaultRuleset,
+            enabledModules = setOf(RuleModuleFlag.CLASSIC_D20.id, RuleModuleFlag.WOUNDS.id, RuleModuleFlag.STRESS.id),
+            diceEngine = DiceEngine { 10 },
+        )
+        val classicOnlyEngine = RulesEngine(
+            ruleset = defaultRuleset,
+            enabledModules = setOf(RuleModuleFlag.CLASSIC_D20.id),
+            diceEngine = DiceEngine { 10 },
+        )
+
+        val sheet = sampleSheet(hpCurrent = 20, hpMax = 20)
+        val woundOutcome = grimdarkEngine.applyHpDelta(sheet, -10) { "w-1" }
+        assertNotNull(woundOutcome.newWound)
+        assertEquals(WoundSeverity.HEAVY, woundOutcome.newWound?.severity)
+
+        val noWoundOutcome = classicOnlyEngine.applyHpDelta(sheet, -10) { "w-2" }
+        assertNull(noWoundOutcome.newWound)
+
+        val stressOn = grimdarkEngine.applyStressDelta(sheet, 4)
+        assertEquals(7, stressOn.newStress)
+        assertTrue(stressOn.becameShaken)
+
+        val stressOff = classicOnlyEngine.applyStressDelta(sheet, 4)
+        assertEquals(3, stressOff.newStress)
+        assertFalse(stressOff.becameShaken)
+    }
+
+    @Test
+    fun `encumbrance and combat initiative order are computed deterministically`() {
+        val engine = RulesEngine(defaultRuleset)
+        val sheet = sampleSheet()
+        val encumbrance = engine.computeEncumbrance(
+            sheet,
+            listOf(
+                InventoryEntry("i1", "Cota de Malha", 1, 20.0),
+                InventoryEntry("i2", "Tocha", 4, 0.5),
+            ),
+        )
+        // FOR 14 * 5.0 = 70.0 max; 22.0 <= 70.0
+        assertEquals(70.0, encumbrance.maxWeight, 0.01)
+        assertFalse(encumbrance.isOverburdened)
+
+        val combat = engine.startCombat(
+            listOf(
+                CombatantEntry("e1", "Goblin", false, initiative = 14, hpCurrent = 7, hpMax = 7, defenseAc = 13),
+                CombatantEntry("pc", "Aldric", true, initiative = 18, hpCurrent = 20, hpMax = 20, defenseAc = 14),
+                CombatantEntry("e2", "Orc", false, initiative = 9, hpCurrent = 0, hpMax = 15, defenseAc = 13),
+            )
+        )
+        assertEquals("Aldric", combat.combatants[0].name)
+        val next = engine.advanceTurn(combat)
+        assertEquals("Goblin", next.combatants[next.activeIndex].name)
+        val wrap = engine.advanceTurn(next)
+        // Skips dead Orc (0 HP) and wraps to Aldric on Round 2
+        assertEquals(2, wrap.roundNumber)
+        assertEquals("Aldric", wrap.combatants[wrap.activeIndex].name)
+    }
+}
+
+===== END FILE: app/src/test/java/com/example/domain/RulesEngineTest.kt =====
+
+
+===== FILE: app/src/test/java/com/example/domain/TurnOrchestratorTest.kt =====
+package com.example.domain
+
+import android.content.Context
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.db.Fts5SchemaInitializer
+import com.example.data.db.GrimorioDatabase
+import com.example.data.prefs.AppPreferencesDataStore
+import com.example.data.repository.CampaignRepository
+import com.example.domain.context.ContextBuilder
+import com.example.domain.dice.DiceEngine
+import com.example.domain.facts.FactInvariantChecker
+import com.example.domain.llm.HttpPreparedRequest
+import com.example.domain.llm.LlmTransport
+import com.example.domain.llm.ProviderKeyStore
+import com.example.domain.llm.ProviderRouter
+import com.example.domain.llm.ProviderType
+import com.example.domain.llm.RoutableProviderKey
+import com.example.domain.llm.RouterCallLogEntry
+import com.example.domain.llm.TaskRole
+import com.example.domain.llm.TransportResponse
+import com.example.domain.orchestrator.SessionZeroConfig
+import com.example.domain.orchestrator.SessionZeroManager
+import com.example.domain.orchestrator.TurnOrchestrator
+import com.example.domain.orchestrator.TurnStepResult
+import com.example.domain.protocol.PROTOCOL_DELIMITER
+import com.example.domain.protocol.ProtocolValidator
+import com.example.domain.rules.RulesetLoader
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class TurnOrchestratorTest {
+
+    private lateinit var db: GrimorioDatabase
+    private lateinit var prefs: AppPreferencesDataStore
+    private lateinit var repo: CampaignRepository
+    private val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+
+    private class ScriptedKeyStore : ProviderKeyStore {
+        override suspend fun listKeysForTask(taskRole: TaskRole): List<RoutableProviderKey> = listOf(
+            RoutableProviderKey(
+                id = "key-1",
+                providerType = ProviderType.OPENAI_COMPATIBLE,
+                label = "FakeDM",
+                baseUrl = "https://fake.local/v1",
+                allowLocalHttp = false,
+                apiKeyPlaintext = "sk-test",
+                modelId = "gpt-4o-mini",
+                narrationPriority = 1,
+                maintenancePriority = 1,
+                isEnabled = true,
+                cooldownUntilEpochMs = 0L,
+                consecutiveFailures = 0,
+            )
+        )
+        override suspend fun markCooldown(keyId: String, cooldownUntilEpochMs: Long, consecutiveFailures: Int) = Unit
+        override suspend fun disableKey(keyId: String, reasonPtBr: String) = Unit
+        override suspend fun resetHealth(keyId: String) = Unit
+        override suspend fun recordCallLog(entry: RouterCallLogEntry) = Unit
+    }
+
+    private class QueueTransport(private val responses: ArrayDeque<TransportResponse>) : LlmTransport {
+        override suspend fun postJson(request: HttpPreparedRequest, allowLocalHttp: Boolean): TransportResponse {
+            return responses.removeFirst()
+        }
+    }
+
+    @Before
+    fun setUp() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        db = Room.inMemoryDatabaseBuilder(context, GrimorioDatabase::class.java)
+            .allowMainThreadQueries()
+            .addCallback(object : RoomDatabase.Callback() {
+                override fun onCreate(db: SupportSQLiteDatabase) {
+                    super.onCreate(db)
+                    Fts5SchemaInitializer.ensureFtsTablesAndTriggers(db)
+                }
+            })
+            .build()
+        prefs = AppPreferencesDataStore(context)
+        repo = CampaignRepository(db, moshi)
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
+    }
+
+    private fun wrapOpenAi(content: String): TransportResponse {
+        val escaped = content
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+            .replace("\n", "\\n")
+        return TransportResponse(
+            code = 200,
+            body = """{"choices":[{"message":{"role":"assistant","content":"$escaped"},"finish_reason":"stop"}],"usage":{"prompt_tokens":120,"completion_tokens":45}}""",
+            retryAfterHeader = null,
+        )
+    }
+
+    @Test
+    fun `two step roll pipeline commits state and supports regenerate keeping rolls`() = runBlocking {
+        prefs.updateAutoRollDice(false)
+        val queue = ArrayDeque(
+            listOf(
+                // Session Zero opening
+                wrapOpenAi("A neblina envolve a Estalagem da Bruma. O que você faz?"),
+                // Step 3: Narration requests a roll
+                wrapOpenAi(
+                    """
+                    Você força a fechadura enferrujada da adega enquanto passos se aproximam.
+                    $PROTOCOL_DELIMITER
+                    {"rolls":[{"id":"r1","kind":"CHECK","stat":"DES","skill":"ladinagem","dc":12,"adv":"NORMAL","why":"Arrombar a fechadura antes da ronda"}],"state":{"hp":[],"items":[],"time_advance_min":2,"conditions":[]},"facts":[],"npcs":[],"clocks":[],"suggestions":["Forçar o trinco","Esconder-se"],"scene":{"end":false}}
+                    """.trimIndent()
+                ),
+                // Step 5: Outcome after real roll
+                wrapOpenAi(
+                    """
+                    O trinco cede com um estalo seco e você encontra uma adaga prateada lá dentro.
+                    $PROTOCOL_DELIMITER
+                    {"rolls":[],"state":{"hp":[],"items":[{"op":"ADD","name":"Adaga Prateada","qty":1,"weight":0.8}],"location":"Adega Secreta","time_advance_min":5,"conditions":[]},"facts":[{"subj":"Adega Secreta","pred":"acesso","obj":"Destrancada por Andarilho","vis":"PLAYER_KNOWN","importance":7,"known_by":["PLAYER"]}],"npcs":[],"clocks":[],"suggestions":["Pegar a adaga","Descer mais"],"scene":{"end":false}}
+                    """.trimIndent()
+                ),
+                // Regenerate keeping rolls
+                wrapOpenAi(
+                    """
+                    Com precisão cirúrgica, a trava se abre e revela um pergaminho lacrado.
+                    $PROTOCOL_DELIMITER
+                    {"rolls":[],"state":{"hp":[],"items":[{"op":"ADD","name":"Pergaminho Lacrado","qty":1,"weight":0.1}],"location":"Adega Secreta","time_advance_min":5,"conditions":[]},"facts":[],"npcs":[],"clocks":[],"suggestions":["Ler o selo"],"scene":{"end":false}}
+                    """.trimIndent()
+                ),
+            )
+        )
+
+        val router = ProviderRouter(ScriptedKeyStore(), QueueTransport(queue))
+        val sessionZero = SessionZeroManager(db, repo, router, moshi)
+        val campaignId = sessionZero.createCampaignFromSessionZero(
+            SessionZeroConfig(
+                campaignTitle = "Crônica Teste",
+                genreTone = "Sombrio",
+                settingPremise = "Cidade sitiada",
+                characterName = "Andarilho",
+                characterArchetype = "Ladino",
+            )
+        )
+
+        val orchestrator = TurnOrchestrator(
+            db = db,
+            campaignRepository = repo,
+            preferencesDataStore = prefs,
+            providerRouter = router,
+            contextBuilder = ContextBuilder(),
+            protocolValidator = ProtocolValidator(moshi),
+            factInvariantChecker = FactInvariantChecker(),
+            rulesetLoader = RulesetLoader(moshi),
+            diceEngine = DiceEngine { 14 }, // rolls 15 on d20
+            moshi = moshi,
+        )
+
+        val firstStep = orchestrator.submitPlayerAction(campaignId, "Tento abrir a fechadura da adega")
+        assertTrue(firstStep is TurnStepResult.AwaitingPlayerRolls)
+        val pending = (firstStep as TurnStepResult.AwaitingPlayerRolls).pending
+        assertEquals(1, pending.pendingRolls.size)
+
+        val secondStep = orchestrator.resolveRollsAndCommit(pending)
+        assertTrue(secondStep is TurnStepResult.Committed)
+        val committed = secondStep as TurnStepResult.Committed
+        assertEquals(2, committed.turnIndex)
+        assertEquals(1, committed.rollsExecuted.size)
+        val originalRollTotal = committed.rollsExecuted.first().logEntity.total
+
+        val invAfter = db.characterDao().getInventoryForCharacter(
+            db.characterDao().getPlayerCharacter(campaignId)!!.id
+        )
+        assertTrue(invAfter.any { it.name == "Adaga Prateada" })
+        assertNull(prefs.preferences.first().pendingActionText)
+
+        // Regenerate keeping rolls
+        val regen = orchestrator.regenerateLastTurnKeepingRolls(campaignId)
+        assertTrue(regen is TurnStepResult.Committed)
+        val regenCommitted = regen as TurnStepResult.Committed
+        assertTrue(regenCommitted.narration.contains("pergaminho lacrado"))
+        assertEquals(originalRollTotal, regenCommitted.rollsExecuted.first().logEntity.total)
+    }
+
+    @Test
+    fun `scribe plan B recovers malformed master JSON and provider failure leaves no partial turn`() = runBlocking {
+        prefs.updateAutoRollDice(true)
+        val queue = ArrayDeque(
+            listOf(
+                // Session zero
+                wrapOpenAi("Início."),
+                // Master omits delimiter
+                wrapOpenAi("O corredor desaba atrás de você e um vento frio sopra da cripta."),
+                // Repair attempt still invalid
+                wrapOpenAi("Desculpe, esqueci o delimitador de novo."),
+                // Scribe recovers valid structured block
+                wrapOpenAi(
+                    """
+                    O corredor desaba atrás de você e um vento frio sopra da cripta.
+                    $PROTOCOL_DELIMITER
+                    {"rolls":[],"state":{"hp":[],"items":[],"time_advance_min":3,"conditions":[]},"facts":[],"npcs":[],"clocks":[],"suggestions":["Seguir adiante"],"scene":{"end":false}}
+                    """.trimIndent()
+                ),
+                // Next turn fails with 500 x2
+                TransportResponse(500, "err", null),
+                TransportResponse(500, "err", null),
+            )
+        )
+
+        val router = ProviderRouter(ScriptedKeyStore(), QueueTransport(queue))
+        val sessionZero = SessionZeroManager(db, repo, router, moshi)
+        val campaignId = sessionZero.createCampaignFromSessionZero(
+            SessionZeroConfig("Scribe Camp", "Fantasia", "Cripta", characterName = "Kael", characterArchetype = "Guerreiro")
+        )
+
+        val orchestrator = TurnOrchestrator(
+            db = db,
+            campaignRepository = repo,
+            preferencesDataStore = prefs,
+            providerRouter = router,
+            contextBuilder = ContextBuilder(),
+            protocolValidator = ProtocolValidator(moshi),
+            factInvariantChecker = FactInvariantChecker(),
+            rulesetLoader = RulesetLoader(moshi),
+            diceEngine = DiceEngine { 10 },
+            moshi = moshi,
+        )
+
+        val recovered = orchestrator.submitPlayerAction(campaignId, "Avanço pela cripta")
+        assertTrue(recovered is TurnStepResult.Committed)
+        assertEquals(2, db.campaignDao().getLatestActiveTurnIndex(campaignId))
+
+        val failed = orchestrator.submitPlayerAction(campaignId, "Grito na escuridão")
+        assertTrue(failed is TurnStepResult.DeferredFailure)
+        // Turn count did NOT advance and pending action is preserved!
+        assertEquals(2, db.campaignDao().getLatestActiveTurnIndex(campaignId))
+        assertEquals("Grito na escuridão", prefs.preferences.first().pendingActionText)
+    }
+}
+
+===== END FILE: app/src/test/java/com/example/domain/TurnOrchestratorTest.kt =====
+
+
+===== FILE: app/src/test/java/com/example/domain/llm/SseStreamParserAndTransportTest.kt =====
+package com.example.domain.llm
+
+import android.content.Context
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.db.Fts5SchemaInitializer
+import com.example.data.db.GrimorioDatabase
+import com.example.data.prefs.AppPreferencesDataStore
+import com.example.data.repository.CampaignRepository
+import com.example.domain.context.ContextBuilder
+import com.example.domain.dice.DiceEngine
+import com.example.domain.facts.FactInvariantChecker
+import com.example.domain.orchestrator.TurnOrchestrator
+import com.example.domain.protocol.PROTOCOL_DELIMITER
+import com.example.domain.protocol.ProtocolValidator
+import com.example.domain.rules.RulesetLoader
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class SseStreamParserAndTransportTest {
+
+    private val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+
+    @Test
+    fun `sse parser handles openai gemini and claude data lines`() {
+        val parser = SseStreamParser(moshi)
+
+        val openAiText = parser.parseDataLine(
+            ProviderType.OPENAI_COMPATIBLE,
+            """data: {"choices":[{"delta":{"content":"Olá "}}],"usage":{"prompt_tokens":50,"completion_tokens":12}}""",
+        )!!
+        assertEquals("Olá ", openAiText.textDelta)
+        assertEquals(50, openAiText.promptTokens)
+        assertEquals(12, openAiText.completionTokens)
+
+        val done = parser.parseDataLine(ProviderType.OPENAI_COMPATIBLE, "data: [DONE]")!!
+        assertTrue(done.isDone)
+
+        val gemini = parser.parseDataLine(
+            ProviderType.GEMINI,
+            """data: {"candidates":[{"content":{"parts":[{"text":"aventura"}]}}],"usageMetadata":{"promptTokenCount":40,"candidatesTokenCount":8,"cachedContentTokenCount":10}}""",
+        )!!
+        assertEquals("aventura", gemini.textDelta)
+        assertEquals(40, gemini.promptTokens)
+        assertEquals(8, gemini.completionTokens)
+        assertEquals(10, gemini.cachedTokens)
+
+        val claudeStart = parser.parseDataLine(
+            ProviderType.CLAUDE,
+            """data: {"type":"message_start","message":{"usage":{"input_tokens":33,"cache_read_input_tokens":7}}}""",
+        )!!
+        assertEquals(33, claudeStart.promptTokens)
+        assertEquals(7, claudeStart.cachedTokens)
+
+        val claudeDelta = parser.parseDataLine(
+            ProviderType.CLAUDE,
+            """data: {"type":"content_block_delta","delta":{"text":"Sino"}}""",
+        )!!
+        assertEquals("Sino", claudeDelta.textDelta)
+    }
+
+    @Test
+    fun `router and okhttp transport stream sse chunks incrementally via mockwebserver`() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val sseBody = listOf(
+                """data: {"choices":[{"delta":{"content":"A porta "}}]}""",
+                "",
+                """data: {"choices":[{"delta":{"content":"range alto."}}]}""",
+                "",
+                """data: {"choices":[{"delta":{}}],"usage":{"prompt_tokens":110,"completion_tokens":18}}""",
+                "",
+                "data: [DONE]",
+                "",
+            ).joinToString("\n")
+
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "text/event-stream")
+                    .setBody(sseBody)
+            )
+
+            val baseUrl = server.url("/v1").toString().trimEnd('/')
+            val recordedLogs = mutableListOf<RouterCallLogEntry>()
+            val keyStore = object : ProviderKeyStore {
+                override suspend fun listKeysForTask(taskRole: TaskRole) = listOf(
+                    RoutableProviderKey(
+                        id = "local-sse",
+                        providerType = ProviderType.OPENAI_COMPATIBLE,
+                        label = "LocalSSE",
+                        baseUrl = baseUrl,
+                        allowLocalHttp = true,
+                        apiKeyPlaintext = "sk-local",
+                        modelId = "gpt-4o-mini",
+                        narrationPriority = 1,
+                        maintenancePriority = 1,
+                        isEnabled = true,
+                        cooldownUntilEpochMs = 0L,
+                        consecutiveFailures = 0,
+                    )
+                )
+                override suspend fun markCooldown(keyId: String, cooldownUntilEpochMs: Long, consecutiveFailures: Int) = Unit
+                override suspend fun disableKey(keyId: String, reasonPtBr: String) = Unit
+                override suspend fun resetHealth(keyId: String) = Unit
+                override suspend fun recordCallLog(entry: RouterCallLogEntry) {
+                    recordedLogs += entry
+                }
+            }
+
+            val router = ProviderRouter(keyStore, OkHttpLlmTransport())
+            val chunks = mutableListOf<String>()
+
+            val outcome = router.execute(
+                campaignId = null,
+                sessionId = null,
+                turnId = null,
+                taskRole = TaskRole.NARRATION,
+                onStreamDelta = { chunks += it },
+            ) { _, _ ->
+                LlmRequestPayload(
+                    taskRole = TaskRole.NARRATION,
+                    systemPromptPrefix = "Mestre",
+                    dynamicMemoryContext = "",
+                    historyMessages = emptyList(),
+                    userPrompt = "Abro a porta.",
+                )
+            }
+
+            assertTrue(outcome is RouterOutcome.Success)
+            val success = (outcome as RouterOutcome.Success).response
+            assertEquals("A porta range alto.", success.text)
+            assertEquals(listOf("A porta ", "range alto."), chunks)
+            assertEquals(110, success.promptTokens)
+            assertEquals(18, success.completionTokens)
+            assertEquals("SUCCESS", recordedLogs.single().status)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `extractStreamableProse strips reasoning tags and protocol delimiter while streaming`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, GrimorioDatabase::class.java)
+            .allowMainThreadQueries()
+            .addCallback(object : RoomDatabase.Callback() {
+                override fun onCreate(db: SupportSQLiteDatabase) {
+                    super.onCreate(db)
+                    Fts5SchemaInitializer.ensureFtsTablesAndTriggers(db)
+                }
+            })
+            .build()
+        try {
+            val orchestrator = TurnOrchestrator(
+                db = db,
+                campaignRepository = CampaignRepository(db, moshi),
+                preferencesDataStore = AppPreferencesDataStore(context),
+                providerRouter = ProviderRouter(
+                    object : ProviderKeyStore {
+                        override suspend fun listKeysForTask(taskRole: TaskRole) = emptyList<RoutableProviderKey>()
+                        override suspend fun markCooldown(keyId: String, cooldownUntilEpochMs: Long, consecutiveFailures: Int) = Unit
+                        override suspend fun disableKey(keyId: String, reasonPtBr: String) = Unit
+                        override suspend fun resetHealth(keyId: String) = Unit
+                        override suspend fun recordCallLog(entry: RouterCallLogEntry) = Unit
+                    },
+                    OkHttpLlmTransport(),
+                ),
+                contextBuilder = ContextBuilder(),
+                protocolValidator = ProtocolValidator(moshi),
+                factInvariantChecker = FactInvariantChecker(),
+                rulesetLoader = RulesetLoader(moshi),
+                diceEngine = DiceEngine(),
+                moshi = moshi,
+            )
+
+            assertEquals(
+                "O vento uiva.",
+                orchestrator.extractStreamableProse("<think>planejamento</think>\nO vento uiva.\n---GRIM"),
+            )
+            assertEquals(
+                "O vento uiva.",
+                orchestrator.extractStreamableProse("O vento uiva.\n$PROTOCOL_DELIMITER\n{\"rolls\":[]}"),
+            )
+        } finally {
+            db.close()
+        }
+    }
+}
+
+===== END FILE: app/src/test/java/com/example/domain/llm/SseStreamParserAndTransportTest.kt =====
+
+
+===== FILE: app/src/test/java/com/example/domain/orchestrator/CoherenceAuditorTest.kt =====
+package com.example.domain.orchestrator
+
+import android.content.Context
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.db.Fts5SchemaInitializer
+import com.example.data.db.GrimorioDatabase
+import com.example.data.db.entities.FactEntity
+import com.example.data.db.entities.GameEntityRecord
+import com.example.data.db.entities.TurnEntity
+import com.example.data.repository.CampaignRepository
+import com.example.domain.llm.HttpPreparedRequest
+import com.example.domain.llm.LlmTransport
+import com.example.domain.llm.ProviderKeyStore
+import com.example.domain.llm.ProviderRouter
+import com.example.domain.llm.ProviderType
+import com.example.domain.llm.RoutableProviderKey
+import com.example.domain.llm.RouterCallLogEntry
+import com.example.domain.llm.TaskRole
+import com.example.domain.llm.TransportResponse
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.util.UUID
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class CoherenceAuditorTest {
+
+    private lateinit var db: GrimorioDatabase
+    private lateinit var repo: CampaignRepository
+    private val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+
+    private class SingleKeyStore : ProviderKeyStore {
+        override suspend fun listKeysForTask(taskRole: TaskRole): List<RoutableProviderKey> = listOf(
+            RoutableProviderKey(
+                id = "k-auditor",
+                providerType = ProviderType.OPENAI_COMPATIBLE,
+                label = "AuditorMock",
+                baseUrl = "https://fake.local/v1",
+                allowLocalHttp = false,
+                apiKeyPlaintext = "sk-test",
+                modelId = "gpt-4o-mini",
+                narrationPriority = 1,
+                maintenancePriority = 1,
+                isEnabled = true,
+                cooldownUntilEpochMs = 0L,
+                consecutiveFailures = 0,
+            )
+        )
+        override suspend fun markCooldown(keyId: String, cooldownUntilEpochMs: Long, consecutiveFailures: Int) = Unit
+        override suspend fun disableKey(keyId: String, reasonPtBr: String) = Unit
+        override suspend fun resetHealth(keyId: String) = Unit
+        override suspend fun recordCallLog(entry: RouterCallLogEntry) = Unit
+    }
+
+    private class FakeAuditorTransport(private val jsonReply: String) : LlmTransport {
+        override suspend fun postJson(request: HttpPreparedRequest, allowLocalHttp: Boolean): TransportResponse {
+            val escaped = jsonReply.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
+            return TransportResponse(
+                code = 200,
+                body = """{"choices":[{"message":{"role":"assistant","content":"$escaped"},"finish_reason":"stop"}],"usage":{"prompt_tokens":60,"completion_tokens":30}}""",
+                retryAfterHeader = null,
+            )
+        }
+    }
+
+    @Before
+    fun setUp() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        db = Room.inMemoryDatabaseBuilder(context, GrimorioDatabase::class.java)
+            .allowMainThreadQueries()
+            .addCallback(object : RoomDatabase.Callback() {
+                override fun onCreate(db: SupportSQLiteDatabase) {
+                    super.onCreate(db)
+                    Fts5SchemaInitializer.ensureFtsTablesAndTriggers(db)
+                }
+            })
+            .build()
+        repo = CampaignRepository(db, moshi)
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
+    }
+
+    @Test
+    fun `auditor flags dead NPC acting in narration conflicting facts and AI issues`() = runBlocking {
+        val router = ProviderRouter(
+            SingleKeyStore(),
+            FakeAuditorTransport("""{"issues":[{"severity":"BAIXA","description":"Clima mudou de nevasca para sol sem intervalo.","suggestedFix":"Citar passagem do tempo."}]}"""),
+        )
+        val sz = SessionZeroManager(db, repo, ProviderRouter(object : ProviderKeyStore {
+            override suspend fun listKeysForTask(taskRole: TaskRole) = emptyList<RoutableProviderKey>()
+            override suspend fun markCooldown(keyId: String, cooldownUntilEpochMs: Long, consecutiveFailures: Int) = Unit
+            override suspend fun disableKey(keyId: String, reasonPtBr: String) = Unit
+            override suspend fun resetHealth(keyId: String) = Unit
+            override suspend fun recordCallLog(entry: RouterCallLogEntry) = Unit
+        }, FakeAuditorTransport("{}")), moshi)
+
+        val cid = sz.createCampaignFromSessionZero(
+            SessionZeroConfig(
+                campaignTitle = "Auditoria Teste",
+                genreTone = "Sombrio",
+                settingPremise = "Vila isolada",
+                characterName = "Doran",
+                characterArchetype = "Cavaleiro",
+            )
+        )
+        val session = db.campaignDao().getActiveSession(cid)!!
+        val now = System.currentTimeMillis()
+
+        // Mark dead NPC mentioned alive in narration
+        db.worldDao().upsertEntity(
+            GameEntityRecord(
+                id = UUID.randomUUID().toString(),
+                campaignId = cid,
+                kind = "NPC",
+                name = "Barão Malakor",
+                aliasesJson = "[]",
+                tagsJson = "[]",
+                cardJson = "Morreu na torre",
+                isAlive = false,
+                isPinned = false,
+                importance = 8,
+                lastSeenTurnIndex = 1,
+                updatedAtEpochMs = now,
+            )
+        )
+        db.campaignDao().insertTurn(
+            TurnEntity(
+                id = UUID.randomUUID().toString(),
+                campaignId = cid,
+                sessionId = session.id,
+                turnIndex = 2,
+                playerAction = "Entro na taverna",
+                narration = "Barão Malakor ergue a taça e sorri para você no balcão.",
+                structuredJson = "{}",
+                suggestionsJson = "[]",
+                providerId = "OPENAI_COMPATIBLE",
+                modelId = "gpt-4o-mini",
+                inputTokens = 50,
+                outputTokens = 40,
+                cachedTokens = 0,
+                latencyMs = 200,
+                createdAtEpochMs = now,
+            )
+        )
+        // Two active conflicting facts on same subject + predicate
+        db.worldDao().upsertFacts(
+            listOf(
+                FactEntity(
+                    id = UUID.randomUUID().toString(),
+                    campaignId = cid,
+                    subject = "Ponte Norte",
+                    predicate = "estado",
+                    objectValue = "intacta",
+                    importance = 6,
+                    visibility = "PLAYER_KNOWN",
+                    knownByJson = "[\"PLAYER\"]",
+                    originTurnIndex = 1,
+                    createdAtEpochMs = now,
+                ),
+                FactEntity(
+                    id = UUID.randomUUID().toString(),
+                    campaignId = cid,
+                    subject = "Ponte Norte",
+                    predicate = "estado",
+                    objectValue = "destruída",
+                    importance = 7,
+                    visibility = "PLAYER_KNOWN",
+                    knownByJson = "[\"PLAYER\"]",
+                    originTurnIndex = 2,
+                    createdAtEpochMs = now,
+                ),
+            )
+        )
+
+        val auditor = CoherenceAuditor(db, router, moshi)
+        val result = auditor.runAudit(cid, useAiIfAvailable = true)
+
+        assertTrue(result.usedAiModel)
+        assertTrue(result.issues.any { it.description.contains("Barão Malakor") })
+        assertTrue(result.issues.any { it.description.contains("Ponte Norte") })
+        assertTrue(result.issues.any { it.description.contains("Clima mudou") })
+
+        val auditEvents = db.campaignDao().getAllEventsForCampaign(cid).filter { it.eventType == "COHERENCE_AUDIT" }
+        assertTrue(auditEvents.isNotEmpty())
+    }
+}
+
+===== END FILE: app/src/test/java/com/example/domain/orchestrator/CoherenceAuditorTest.kt =====
+
+
+===== FILE: app/src/test/java/com/example/ui/DiceTrayContentUiTest.kt =====
+package com.example.ui
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import com.example.domain.dice.AdvantageMode
+import com.example.domain.dice.DiceEngine
+import com.example.domain.dice.RandomSource
+import com.example.ui.components.DiceTrayContent
+import com.example.ui.theme.GrimorioTheme
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], qualifiers = "w411dp-h891dp")
+class DiceTrayContentUiTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun `dice tray rolls deterministic die and displays critical result`() {
+        val engine = DiceEngine(RandomSource { _ -> 19 })
+        var display by mutableStateOf<UiManualRollDisplay?>(null)
+
+        composeRule.setContent {
+            GrimorioTheme {
+                DiceTrayContent(
+                    pendingSession = null,
+                    pendingResolvedRolls = emptyList(),
+                    manualDisplay = display,
+                    hapticsEnabled = false,
+                    onRollPending = {},
+                    onConfirmPendingToMaster = {},
+                    onRollManual = { expr, adv ->
+                        val res = engine.roll(expr, adv)
+                        display = UiManualRollDisplay(
+                            title = "Rolagem Livre",
+                            expression = res.expression,
+                            diceValues = res.outcomes.map { it.value },
+                            modifier = res.flatModifier,
+                            total = res.total,
+                            dc = null,
+                            success = null,
+                            isCrit20 = res.isNatural20,
+                            isCrit1 = res.isNatural1,
+                            rollCountToken = 1L,
+                        )
+                    },
+                    onDismiss = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("quick_die_1d20").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("dice_result_total").assertIsDisplayed()
+    }
+}
+
+===== END FILE: app/src/test/java/com/example/ui/DiceTrayContentUiTest.kt =====
+
+
+===== FILE: app/src/test/java/com/example/ui/GrimorioUiFlowTest.kt =====
+package com.example.ui
+
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.test.core.app.ApplicationProvider
+import com.example.GrimorioApplication
+import com.example.MainActivity
+import com.example.data.db.entities.FactEntity
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.util.UUID
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], qualifiers = "w411dp-h891dp")
+class GrimorioUiFlowTest {
+
+    @get:Rule
+    val composeRule = createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun `quick demo campaign navigation session zero and dm_only fact isolation`() {
+        composeRule.waitForIdle()
+
+        // 1. Start quick demo campaign from empty welcome state
+        composeRule.onNodeWithTag("welcome_quick_demo_btn").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("As Brumas de Valéria").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("As Brumas de Valéria").assertIsDisplayed()
+
+        // 2. Navigate to Ficha and verify character name "Kael"
+        composeRule.onNodeWithTag("nav_tab_ficha").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Kael").assertIsDisplayed()
+
+        // 3. Insert PLAYER_KNOWN + DM_ONLY facts and verify Mundo Diário never leaks DM_ONLY
+        val app = ApplicationProvider.getApplicationContext<GrimorioApplication>()
+        val campaignId = runBlocking {
+            val db = app.container.database
+            val firstCampId = db.openHelper.readableDatabase.query("SELECT id FROM campaign LIMIT 1").use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            } ?: error("Expected active campaign")
+            val now = System.currentTimeMillis()
+            db.worldDao().upsertFacts(
+                listOf(
+                    FactEntity(
+                        id = UUID.randomUUID().toString(),
+                        campaignId = firstCampId,
+                        subject = "Ponte de Pedra",
+                        predicate = "estado",
+                        objectValue = "está destruída pela enchente",
+                        importance = 7,
+                        visibility = "PLAYER_KNOWN",
+                        knownByJson = "[\"PLAYER\"]",
+                        originTurnIndex = 1,
+                        createdAtEpochMs = now,
+                    ),
+                    FactEntity(
+                        id = UUID.randomUUID().toString(),
+                        campaignId = firstCampId,
+                        subject = "Segredo do Burgomestre",
+                        predicate = "conspiracao",
+                        objectValue = "TRAIDOR_OCULTO_DM_ONLY",
+                        importance = 9,
+                        visibility = "DM_ONLY",
+                        knownByJson = "[\"DM\"]",
+                        originTurnIndex = 1,
+                        createdAtEpochMs = now,
+                    ),
+                )
+            )
+            firstCampId
+        }
+        assertTrue(campaignId.isNotBlank())
+
+        composeRule.onNodeWithTag("nav_tab_mundo").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("está destruída pela enchente").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("está destruída pela enchente").assertIsDisplayed()
+        assertTrue(
+            composeRule.onAllNodesWithText("TRAIDOR_OCULTO_DM_ONLY").fetchSemanticsNodes().isEmpty()
+        )
+
+        // 4. Verify Campanhas & Session Zero wizard flow + Config tab
+        composeRule.onNodeWithTag("nav_tab_campanhas").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("new_campaign_session_zero_btn").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sz_title_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("sz_next_btn").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sz_next_btn").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sz_char_name_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("sz_finish_btn").performScrollTo().performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("Crônicas da Coroa Cinzenta").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        composeRule.onNodeWithTag("nav_tab_config").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("add_provider_key_btn").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("config_subtab_guide").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Como Extrair o Máximo do Grimório IA").assertIsDisplayed()
+    }
+}
+
+===== END FILE: app/src/test/java/com/example/ui/GrimorioUiFlowTest.kt =====
+
+
+===== FILE: build.gradle.kts =====
+// Top-level build file where you can add configuration options common to all sub-projects/modules.
+plugins {
+  alias(libs.plugins.android.application) apply false
+  alias(libs.plugins.kotlin.compose) apply false
+  alias(libs.plugins.google.devtools.ksp) apply false
+}
+
+===== END FILE: build.gradle.kts =====
+
+
+===== FILE: gradle.properties =====
+# Project-wide Gradle settings.
+# IDE (e.g. Android Studio) users:
+# Gradle settings configured through the IDE *will override*
+# any settings specified in this file.
+# For more details on how to configure your build environment visit
+# http://www.gradle.org/docs/current/userguide/build_environment.html
+# Specifies the JVM arguments used for the daemon process.
+# The setting is particularly useful for tweaking memory settings.
+org.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8
+# When configured, Gradle will run in incubating parallel mode.
+# This option should only be used with decoupled projects. For more details, visit
+# https://developer.android.com/r/tools/gradle-multi-project-decoupled-projects
+org.gradle.parallel=true
+# Kotlin code style for this project: "official" or "obsolete":
+kotlin.code.style=official
+# Enables namespacing of each library's R class so that its R class includes only the
+# resources declared in the library itself and none from the library's dependencies,
+# thereby reducing the size of the R class for that library
+android.nonTransitiveRClass=true
+org.gradle.caching=true
+org.gradle.configuration-cache=true
+# Set the maximum number of workers to 4 to avoid overloading the machine.
+org.gradle.workers.max=4
+# Set the Kotlin compiler execution strategy to in-process to avoid "Could not
+# connect to Kotlin compile daemon" error.
+kotlin.compiler.execution.strategy=in-process
+# Allow the google-services plugin to work even if the google-services.json is not present.
+googleServices.missing.passthrough=true
+
+===== END FILE: gradle.properties =====
+
+
+===== FILE: gradle/libs.versions.toml =====
+[versions]
+agp = "9.1.1"
+coreKtx = "1.18.0"
+junit = "4.13.2"
+junitVersion = "1.3.0"
+espressoCore = "3.7.0"
+lifecycleRuntimeKtx = "2.8.7"
+lifecycleViewmodelCompose = "2.8.7"
+lifecycleRuntimeCompose = "2.8.7"
+activityCompose = "1.10.1"
+kotlin = "2.4.21"
+composeBom = "2024.09.00"
+googleDevtoolsKsp = "2.3.14"
+navigationCompose = "2.8.9"
+roomRuntime = "2.7.0"
+roomKtx = "2.7.0"
+roomCompiler = "2.7.0"
+kotlinxCoroutinesTest = "1.10.2"
+core = "1.6.1"
+runner = "1.6.2"
+coilCompose = "2.7.0"
+retrofit = "2.12.0"
+converterMoshi = "2.12.0"
+kotlinxCoroutinesAndroid = "1.10.2"
+kotlinxCoroutinesCore = "1.10.2"
+accompanistPermissions = "0.37.3"
+playServicesLocation = "21.3.0"
+cameraCamera2 = "1.5.0"
+cameraLifecycle = "1.5.0"
+cameraView = "1.5.0"
+cameraCore = "1.5.0"
+loggingInterceptor = "4.10.0"
+okhttp = "4.10.0"
+moshiKotlin = "1.15.2"
+moshiKotlinCodegen = "1.15.2"
+datastorePreferences = "1.1.7"
+robolectric = "4.16.1"
+firebaseBom = "35.1.0"
+secretsGradlePlugin = "2.0.1"
+googleServices = "4.5.0"
+credentials = "1.5.0"
+googleid = "1.1.1"
+
+
+[libraries]
+androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
+junit = { group = "junit", name = "junit", version.ref = "junit" }
+androidx-junit = { group = "androidx.test.ext", name = "junit", version.ref = "junitVersion" }
+androidx-espresso-core = { group = "androidx.test.espresso", name = "espresso-core", version.ref = "espressoCore" }
+androidx-lifecycle-runtime-ktx = { group = "androidx.lifecycle", name = "lifecycle-runtime-ktx", version.ref = "lifecycleRuntimeKtx" }
+androidx-lifecycle-viewmodel-compose = { group = "androidx.lifecycle", name = "lifecycle-viewmodel-compose", version.ref = "lifecycleViewmodelCompose" }
+androidx-lifecycle-runtime-compose = { group = "androidx.lifecycle", name = "lifecycle-runtime-compose", version.ref = "lifecycleRuntimeCompose" }
+androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
+androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
+androidx-compose-ui = { group = "androidx.compose.ui", name = "ui" }
+androidx-compose-ui-graphics = { group = "androidx.compose.ui", name = "ui-graphics" }
+androidx-compose-ui-tooling = { group = "androidx.compose.ui", name = "ui-tooling" }
+androidx-compose-ui-tooling-preview = { group = "androidx.compose.ui", name = "ui-tooling-preview" }
+androidx-compose-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-test-manifest" }
+androidx-compose-ui-test-junit4 = { group = "androidx.compose.ui", name = "ui-test-junit4" }
+androidx-navigation-compose = { group = "androidx.navigation", name = "navigation-compose", version.ref = "navigationCompose" }
+androidx-room-runtime = { group = "androidx.room", name = "room-runtime", version.ref = "roomRuntime" }
+androidx-room-ktx = { group = "androidx.room", name = "room-ktx", version.ref = "roomKtx" }
+androidx-room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "roomCompiler" }
+androidx-room-testing = { group = "androidx.room", name = "room-testing", version.ref = "roomRuntime" }
+kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-test", version.ref = "kotlinxCoroutinesTest" }
+androidx-core = { group = "androidx.test", name = "core", version.ref = "core" }
+androidx-runner = { group = "androidx.test", name = "runner", version.ref = "runner" }
+androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3" }
+androidx-compose-material-icons-core = { group = "androidx.compose.material", name = "material-icons-core" }
+androidx-compose-material-icons-extended = { group = "androidx.compose.material", name = "material-icons-extended" }
+coil-compose = { group = "io.coil-kt", name = "coil-compose", version.ref = "coilCompose" }
+retrofit = { group = "com.squareup.retrofit2", name = "retrofit", version.ref = "retrofit" }
+converter-moshi = { group = "com.squareup.retrofit2", name = "converter-moshi", version.ref = "converterMoshi" }
+kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "kotlinxCoroutinesAndroid" }
+kotlinx-coroutines-core = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-core", version.ref = "kotlinxCoroutinesCore" }
+accompanist-permissions = { group = "com.google.accompanist", name = "accompanist-permissions", version.ref = "accompanistPermissions" }
+play-services-location = { group = "com.google.android.gms", name = "play-services-location", version.ref = "playServicesLocation" }
+androidx-camera-camera2 = { group = "androidx.camera", name = "camera-camera2", version.ref = "cameraCamera2" }
+androidx-camera-lifecycle = { group = "androidx.camera", name = "camera-lifecycle", version.ref = "cameraLifecycle" }
+androidx-camera-view = { group = "androidx.camera", name = "camera-view", version.ref = "cameraView" }
+androidx-camera-core = { group = "androidx.camera", name = "camera-core", version.ref = "cameraCore" }
+logging-interceptor = { group = "com.squareup.okhttp3", name = "logging-interceptor", version.ref = "loggingInterceptor" }
+okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
+mockwebserver = { group = "com.squareup.okhttp3", name = "mockwebserver", version.ref = "okhttp" }
+moshi-kotlin = { group = "com.squareup.moshi", name = "moshi-kotlin", version.ref = "moshiKotlin" }
+moshi-kotlin-codegen = { group = "com.squareup.moshi", name = "moshi-kotlin-codegen", version.ref = "moshiKotlinCodegen" }
+androidx-datastore-preferences = { group = "androidx.datastore", name = "datastore-preferences", version.ref = "datastorePreferences" }
+robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
+firebase-bom = { group = "com.google.firebase", name = "firebase-bom", version.ref = "firebaseBom" }
+firebase-ai = { group = "com.google.firebase", name = "firebase-ai" }
+firebase-appcheck-recaptcha = { group = "com.google.firebase", name = "firebase-appcheck-recaptcha" }
+firebase-appcheck-debug = { group = "com.google.firebase", name = "firebase-appcheck-debug" }
+firebase-firestore = { group = "com.google.firebase", name = "firebase-firestore" }
+firebase-auth = { group = "com.google.firebase", name = "firebase-auth" }
+androidx-credentials = { group = "androidx.credentials", name = "credentials", version.ref = "credentials" }
+androidx-credentials-play-services = { group = "androidx.credentials", name = "credentials-play-services-auth", version.ref = "credentials" }
+googleid = { group = "com.google.android.libraries.identity.googleid", name = "googleid", version.ref = "googleid" }
+
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+google-devtools-ksp = { id = "com.google.devtools.ksp", version.ref = "googleDevtoolsKsp" }
+secrets = { id = "com.google.android.libraries.mapsplatform.secrets-gradle-plugin", version.ref = "secretsGradlePlugin" }
+google-services = { id = "com.google.gms.google-services", version.ref = "googleServices" }
+
+===== END FILE: gradle/libs.versions.toml =====
+
+
+===== FILE: gradle/wrapper/gradle-wrapper.properties =====
+distributionBase=GRADLE_USER_HOME
+distributionPath=wrapper/dists
+distributionUrl=https\://services.gradle.org/distributions/gradle-9.3.1-bin.zip
+networkTimeout=10000
+validateDistributionUrl=true
+zipStoreBase=GRADLE_USER_HOME
+zipStorePath=wrapper/dists
+
+===== END FILE: gradle/wrapper/gradle-wrapper.properties =====
+
+
+===== FILE: settings.gradle.kts =====
+pluginManagement {
+  repositories {
+    google {
+      content {
+        includeGroupByRegex("com\\.android.*")
+        includeGroupByRegex("com\\.google.*")
+        includeGroupByRegex("androidx.*")
+      }
+    }
+    mavenCentral()
+    gradlePluginPortal()
+  }
+}
+
+plugins { id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0" }
+
+dependencyResolutionManagement {
+  repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+  repositories {
+    google()
+    mavenCentral()
+  }
+}
+
+rootProject.name = "GrimorioIA"
+
+include(":app")
+
+===== END FILE: settings.gradle.kts =====

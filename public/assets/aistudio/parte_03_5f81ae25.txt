@@ -1,0 +1,2156 @@
+[PARTE 3 DE 10 - projeto Grimorio]
+
+===== FILE: app/src/main/java/com/example/di/AppContainer.kt =====
+package com.example.di
+
+import android.content.Context
+import com.example.data.backup.CampaignBackupManager
+import com.example.data.db.GrimorioDatabase
+import com.example.data.prefs.AppPreferencesDataStore
+import com.example.data.repository.CampaignRepository
+import com.example.data.repository.ProviderKeyRepository
+import com.example.data.security.AndroidKeystoreVault
+import com.example.data.security.SecretVault
+import com.example.domain.context.ContextBuilder
+import com.example.domain.context.TokenEstimator
+import com.example.domain.dice.DiceEngine
+import com.example.domain.facts.FactInvariantChecker
+import com.example.domain.llm.LlmTransport
+import com.example.domain.llm.OkHttpLlmTransport
+import com.example.domain.llm.ProviderPayloadCodec
+import com.example.domain.llm.ProviderRouter
+import com.example.domain.orchestrator.CoherenceAuditor
+import com.example.domain.orchestrator.DeltaApplier
+import com.example.domain.orchestrator.IntervalSimulator
+import com.example.domain.orchestrator.MaintenanceCoordinator
+import com.example.domain.orchestrator.SessionZeroManager
+import com.example.domain.orchestrator.TurnOrchestrator
+import com.example.domain.protocol.ProtocolValidator
+import com.example.domain.random.RandomTablesAndOracle
+import com.example.domain.rules.RulesetLoader
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+
+class AppContainer(context: Context) {
+    private val appContext = context.applicationContext
+
+    val moshi: Moshi by lazy {
+        Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+    }
+
+    val database: GrimorioDatabase by lazy {
+        GrimorioDatabase.create(appContext)
+    }
+
+    val preferencesDataStore: AppPreferencesDataStore by lazy {
+        AppPreferencesDataStore(appContext)
+    }
+
+    val secretVault: SecretVault by lazy {
+        AndroidKeystoreVault()
+    }
+
+    val diceEngine: DiceEngine by lazy { DiceEngine() }
+
+    val rulesetLoader: RulesetLoader by lazy { RulesetLoader(moshi) }
+
+    val randomTablesAndOracle: RandomTablesAndOracle by lazy { RandomTablesAndOracle(diceEngine) }
+
+    val tokenEstimator: TokenEstimator by lazy { TokenEstimator() }
+
+    val contextBuilder: ContextBuilder by lazy { ContextBuilder(tokenEstimator) }
+
+    val protocolValidator: ProtocolValidator by lazy { ProtocolValidator(moshi) }
+
+    val factInvariantChecker: FactInvariantChecker by lazy { FactInvariantChecker() }
+
+    val campaignRepository: CampaignRepository by lazy {
+        CampaignRepository(database, moshi)
+    }
+
+    val providerKeyRepository: ProviderKeyRepository by lazy {
+        ProviderKeyRepository(database.providerDao(), secretVault)
+    }
+
+    val payloadCodec: ProviderPayloadCodec by lazy {
+        ProviderPayloadCodec(moshi)
+    }
+
+    val llmTransport: LlmTransport by lazy {
+        OkHttpLlmTransport()
+    }
+
+    val providerRouter: ProviderRouter by lazy {
+        ProviderRouter(
+            keyStore = providerKeyRepository,
+            transport = llmTransport,
+            payloadCodec = payloadCodec,
+            tokenEstimator = tokenEstimator,
+        )
+    }
+
+    val deltaApplier: DeltaApplier by lazy {
+        DeltaApplier(factInvariantChecker, moshi)
+    }
+
+    val coherenceAuditor: CoherenceAuditor by lazy {
+        CoherenceAuditor(database, providerRouter, moshi)
+    }
+
+    val campaignBackupManager: CampaignBackupManager by lazy {
+        CampaignBackupManager(appContext, database, moshi)
+    }
+
+    val maintenanceCoordinator: MaintenanceCoordinator by lazy {
+        MaintenanceCoordinator(database, providerRouter, tokenEstimator, moshi, coherenceAuditor)
+    }
+
+    val turnOrchestrator: TurnOrchestrator by lazy {
+        TurnOrchestrator(
+            db = database,
+            campaignRepository = campaignRepository,
+            preferencesDataStore = preferencesDataStore,
+            providerRouter = providerRouter,
+            contextBuilder = contextBuilder,
+            protocolValidator = protocolValidator,
+            factInvariantChecker = factInvariantChecker,
+            rulesetLoader = rulesetLoader,
+            diceEngine = diceEngine,
+            moshi = moshi,
+            maintenanceCoordinator = maintenanceCoordinator,
+        )
+    }
+
+    val intervalSimulator: IntervalSimulator by lazy {
+        IntervalSimulator(
+            db = database,
+            campaignRepository = campaignRepository,
+            providerRouter = providerRouter,
+            rulesetLoader = rulesetLoader,
+            diceEngine = diceEngine,
+            randomTables = randomTablesAndOracle,
+            deltaApplier = deltaApplier,
+        )
+    }
+
+    val sessionZeroManager: SessionZeroManager by lazy {
+        SessionZeroManager(
+            db = database,
+            campaignRepository = campaignRepository,
+            providerRouter = providerRouter,
+            moshi = moshi,
+        )
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/di/AppContainer.kt =====
+
+
+===== FILE: app/src/main/java/com/example/domain/context/ContextBuilder.kt =====
+package com.example.domain.context
+
+import com.example.domain.facts.CanonicalFact
+import com.example.domain.facts.FactStatus
+import com.example.domain.facts.FactVisibility
+import com.example.domain.prompts.MasterSystemPrompt
+import com.example.domain.rules.CharacterSheetState
+import com.example.domain.rules.CombatTrackerState
+import com.example.domain.rules.InventoryEntry
+import kotlin.math.exp
+import kotlin.math.max
+
+data class ProviderCapabilityProfile(
+    val maxContextTokens: Int = 128_000,
+    val maxOutputTokens: Int = 2_048,
+    val supportsSystemRole: Boolean = true,
+    val supportsPromptCacheControl: Boolean = false,
+)
+
+data class TokenBudgetConfig(
+    val maxInputTokens: Int = 6_000,
+    val prefixPercent: Double = 0.18,
+    val factsPercent: Double = 0.10,
+    val sceneAndSheetPercent: Double = 0.12,
+    val retrievalPercent: Double = 0.15,
+    val summariesPercent: Double = 0.20,
+    val recentTurnsPercent: Double = 0.25,
+)
+
+data class LorebookCandidate(
+    val id: String,
+    val kind: String,
+    val name: String,
+    val summaryCard: String,
+    val ftsRelevance: Double,
+    val lastSeenTurnIndex: Int,
+    val importance: Int,
+    val isPinned: Boolean,
+    val isAlive: Boolean,
+    val aliases: List<String> = emptyList(),
+)
+
+data class ContextSummaryEntry(
+    val tier: String,
+    val fromTurn: Int,
+    val toTurn: Int,
+    val text: String,
+    val openHooks: List<String> = emptyList(),
+)
+
+data class ContextTurnEntry(
+    val turnIndex: Int,
+    val playerAction: String,
+    val narration: String,
+)
+
+data class ContextClockEntry(
+    val id: String,
+    val title: String,
+    val current: Int,
+    val max: Int,
+    val visibility: String,
+)
+
+data class ContextRelationEntry(
+    val npcId: String,
+    val npcName: String,
+    val attitudeScore: Int,
+    val note: String,
+)
+
+data class ContextInput(
+    val campaignTitle: String,
+    val genreTone: String,
+    val lethalityLevel: String,
+    val playStyle: String,
+    val linesAndVeils: List<String>,
+    val campaignBible: String,
+    val styleGuide: String,
+    val activeRuleModulesLabel: String,
+    val narrationWordLimit: Int,
+    val currentTurnIndex: Int,
+    val worldTimeFormatted: String,
+    val currentLocationId: String?,
+    val currentLocationName: String,
+    val sceneParticipantIds: Set<String>,
+    val playerAction: String,
+    val playerSheet: CharacterSheetState,
+    val inventory: List<InventoryEntry>,
+    val combatState: CombatTrackerState?,
+    val activeClocks: List<ContextClockEntry>,
+    val relations: List<ContextRelationEntry>,
+    val canonicalFacts: List<CanonicalFact>,
+    val loreCandidates: List<LorebookCandidate>,
+    val summaries: List<ContextSummaryEntry>,
+    val recentTurns: List<ContextTurnEntry>,
+    val injectedRandomnessNote: String? = null,
+    val providerSwitched: Boolean = false,
+)
+
+data class ContextSectionBreakdown(
+    val prefixTokens: Int,
+    val factsTokens: Int,
+    val sceneSheetTokens: Int,
+    val retrievalTokens: Int,
+    val summariesTokens: Int,
+    val recentTurnsTokens: Int,
+    val totalEstimatedTokens: Int,
+    val includedFactIds: List<String>,
+    val includedEntityIds: List<String>,
+)
+
+data class BuiltContextPrompt(
+    val stableSystemPrefix: String,
+    val dynamicStateAndMemory: String,
+    val recentTurnsBlock: String,
+    val userActionMessage: String,
+    val breakdown: ContextSectionBreakdown,
+)
+
+class ContextBuilder(
+    private val estimator: TokenEstimator = TokenEstimator(),
+) {
+    fun build(
+        input: ContextInput,
+        budget: TokenBudgetConfig = TokenBudgetConfig(),
+        capabilities: ProviderCapabilityProfile = ProviderCapabilityProfile(),
+    ): BuiltContextPrompt {
+        val effectiveMaxTokens = minOf(
+            budget.maxInputTokens,
+            (capabilities.maxContextTokens * 0.80).toInt().coerceAtLeast(1000),
+        )
+
+        val userActionMessage = buildUserActionBlock(input)
+        val userActionTokens = estimator.estimate(userActionMessage)
+        val availableBudget = (effectiveMaxTokens - userActionTokens).coerceAtLeast(600)
+
+        val prefixBudget = (availableBudget * budget.prefixPercent).toInt()
+        val factsBudget = (availableBudget * budget.factsPercent).toInt()
+        val sceneBudget = (availableBudget * budget.sceneAndSheetPercent).toInt()
+        val retrievalBudget = (availableBudget * budget.retrievalPercent).toInt()
+        val summariesBudget = (availableBudget * budget.summariesPercent).toInt()
+        val recentBudget = (availableBudget * budget.recentTurnsPercent).toInt()
+
+        // 1. Stable Prefix (cached across turns & providers)
+        val rawPrefix = buildStablePrefix(input)
+        val stablePrefix = trimToTokenLimit(rawPrefix, prefixBudget)
+        val prefixTokens = estimator.estimate(stablePrefix)
+
+        // 2. Canonical Facts (critical facts prioritized, never lost while budget allows; NPC known_by filtered)
+        val (factsBlock, includedFactIds) = buildFactsBlock(input, factsBudget)
+        val factsTokens = estimator.estimate(factsBlock)
+
+        // 3. Scene State + Character Sheet + Clocks + Combat + Injected Randomness
+        val rawSceneSheet = buildSceneAndSheetBlock(input)
+        val sceneSheetBlock = trimToTokenLimit(rawSceneSheet, sceneBudget)
+        val sceneSheetTokens = estimator.estimate(sceneSheetBlock)
+
+        // 4. On-Demand Lorebook Retrieval (scored + forced current scene/location/action entities)
+        val (retrievalBlock, includedEntityIds) = buildLorebookBlock(input, retrievalBudget)
+        val retrievalTokens = estimator.estimate(retrievalBlock)
+
+        // 5. Hierarchical Summaries + Top-5 Open Hooks
+        val summariesBlock = buildSummariesBlock(input, summariesBudget)
+        val summariesTokens = estimator.estimate(summariesBlock)
+
+        // 6. Recent Turns (8-12 full turns, plus explicit 2-narration bridge on provider switch)
+        val recentHeaderOverhead = if (input.providerSwitched) 60 else 15
+        val recentTurnsBlock = buildRecentTurnsBlock(
+            input = input,
+            tokenLimit = max(120, recentBudget - recentHeaderOverhead),
+        )
+        val recentTokens = estimator.estimate(recentTurnsBlock)
+
+        val dynamicStateAndMemory = listOf(
+            factsBlock,
+            sceneSheetBlock,
+            retrievalBlock,
+            summariesBlock,
+        ).filter { it.isNotBlank() }.joinToString("\n\n")
+
+        var totalEstimated = prefixTokens + factsTokens + sceneSheetTokens + retrievalTokens +
+            summariesTokens + recentTokens + userActionTokens
+
+        // Safety final trim if combined rounding pushed total over effectiveMaxTokens
+        val finalRecentBlock = if (totalEstimated > effectiveMaxTokens) {
+            val excess = totalEstimated - effectiveMaxTokens
+            val tightenedLimit = max(80, recentTokens - excess - 16)
+            val trimmed = buildRecentTurnsBlock(input, tightenedLimit)
+            totalEstimated = prefixTokens + factsTokens + sceneSheetTokens + retrievalTokens +
+                summariesTokens + estimator.estimate(trimmed) + userActionTokens
+            trimmed
+        } else {
+            recentTurnsBlock
+        }
+
+        return BuiltContextPrompt(
+            stableSystemPrefix = stablePrefix,
+            dynamicStateAndMemory = dynamicStateAndMemory,
+            recentTurnsBlock = finalRecentBlock,
+            userActionMessage = userActionMessage,
+            breakdown = ContextSectionBreakdown(
+                prefixTokens = prefixTokens,
+                factsTokens = factsTokens,
+                sceneSheetTokens = sceneSheetTokens,
+                retrievalTokens = retrievalTokens,
+                summariesTokens = summariesTokens,
+                recentTurnsTokens = estimator.estimate(finalRecentBlock),
+                totalEstimatedTokens = totalEstimated,
+                includedFactIds = includedFactIds,
+                includedEntityIds = includedEntityIds,
+            ),
+        )
+    }
+
+    private fun buildStablePrefix(input: ContextInput): String = buildString {
+        appendLine(MasterSystemPrompt.build(input.narrationWordLimit))
+        appendLine()
+        appendLine("[BÍBLIA DA CAMPANHA]")
+        appendLine("Campanha: ${input.campaignTitle} | Gênero/Tom: ${input.genreTone}")
+        appendLine("Letalidade: ${input.lethalityLevel} | Estilo: ${input.playStyle} | Módulos: ${input.activeRuleModulesLabel}")
+        if (input.linesAndVeils.isNotEmpty()) {
+            appendLine("Linhas e Véus (Limites): ${input.linesAndVeils.joinToString("; ")}")
+        }
+        appendLine(input.campaignBible)
+        if (input.styleGuide.isNotBlank()) {
+            appendLine("Guia de Estilo: ${input.styleGuide}")
+        }
+    }.trim()
+
+    private fun buildFactsBlock(
+        input: ContextInput,
+        tokenLimit: Int,
+    ): Pair<String, List<String>> {
+        val activeFacts = input.canonicalFacts.filter { it.status == FactStatus.ACTIVE }
+        if (activeFacts.isEmpty()) return "" to emptyList()
+
+        val participantKeys = input.sceneParticipantIds.map { it.lowercase() }.toSet()
+        val sorted = activeFacts.sortedWith(
+            compareByDescending<CanonicalFact> { it.importance }
+                .thenByDescending { it.originTurnIndex }
+        )
+
+        val sb = StringBuilder("[FATOS CANÔNICOS]\n")
+        val includedIds = mutableListOf<String>()
+        var usedTokens = estimator.estimate(sb.toString())
+
+        for (fact in sorted) {
+            val visTag = if (fact.visibility == FactVisibility.DM_ONLY) "DM_ONLY" else "PLAYER"
+            val npcKnowledgeNote = if (participantKeys.isNotEmpty()) {
+                val sceneKnowers = fact.knownBy.filter { knower ->
+                    val k = knower.lowercase()
+                    k == "all" || k in participantKeys
+                }
+                if (sceneKnowers.isEmpty()) " (NPCs da cena NÃO sabem)" else " (Sabem: ${sceneKnowers.joinToString(",")})"
+            } else ""
+
+            val line = "- [${fact.id}|imp:${fact.importance}|$visTag] ${fact.subject} ${fact.predicate}: ${fact.objectValue}$npcKnowledgeNote\n"
+            val lineTokens = estimator.estimate(line)
+            if (usedTokens + lineTokens > tokenLimit && includedIds.isNotEmpty()) {
+                continue
+            }
+            if (usedTokens + lineTokens <= tokenLimit || includedIds.isEmpty()) {
+                sb.append(line)
+                usedTokens += lineTokens
+                includedIds += fact.id
+            }
+        }
+        return sb.toString().trim() to includedIds
+    }
+
+    private fun buildSceneAndSheetBlock(input: ContextInput): String = buildString {
+        val s = input.playerSheet
+        appendLine("[ESTADO ATUAL]")
+        appendLine("Local: ${input.currentLocationName} | Tempo do Mundo: ${input.worldTimeFormatted} | Turno: ${input.currentTurnIndex}")
+        val attrs = s.attributes.entries.joinToString(" ") { "${it.key}:${it.value}" }
+        appendLine("Ficha ${s.name} (Nv ${s.level}): PV ${s.hpCurrent}/${s.hpMax} | Def ${s.baseDefense} | Estresse ${s.stressCurrent}/${s.stressMax} | Ouro ${s.gold}")
+        appendLine("Atributos: $attrs")
+        if (s.wounds.isNotEmpty()) {
+            appendLine("Ferimentos: ${s.wounds.joinToString(", ") { "${it.label} (${it.severity.labelPtBr})" }}")
+        }
+        if (s.conditions.isNotEmpty()) {
+            appendLine("Condições: ${s.conditions.joinToString(", ")}")
+        }
+        if (input.inventory.isNotEmpty()) {
+            val itemsSummary = input.inventory.take(12).joinToString(", ") { "${it.name} x${it.quantity}" }
+            appendLine("Inventário: $itemsSummary")
+        }
+        if (input.activeClocks.isNotEmpty()) {
+            val clocks = input.activeClocks.joinToString("; ") { "${it.title} (${it.current}/${it.max})" }
+            appendLine("Relógios Ativos: $clocks")
+        }
+        val activeCombat = input.combatState
+        if (activeCombat != null && activeCombat.isActive) {
+            val order = activeCombat.combatants.joinToString(" -> ") {
+                "${it.name}[Inic:${it.initiative},PV:${it.hpCurrent}/${it.hpMax}]"
+            }
+            appendLine("Combate (Rodada ${activeCombat.roundNumber}): $order")
+        }
+        if (!input.injectedRandomnessNote.isNullOrBlank()) {
+            appendLine("Oráculo/Tabela do App: ${input.injectedRandomnessNote}")
+        }
+    }.trim()
+
+    private fun buildLorebookBlock(
+        input: ContextInput,
+        tokenLimit: Int,
+    ): Pair<String, List<String>> {
+        if (input.loreCandidates.isEmpty()) return "" to emptyList()
+        val actionLower = input.playerAction.lowercase()
+
+        data class ScoredEntity(val candidate: LorebookCandidate, val mandatory: Boolean, val score: Double)
+
+        val scored = input.loreCandidates.map { c ->
+            val mentionedInAction = actionLower.contains(c.name.lowercase()) ||
+                c.aliases.any { it.isNotBlank() && actionLower.contains(it.lowercase()) }
+            val isParticipant = c.id in input.sceneParticipantIds
+            val isCurrentLocation = c.id == input.currentLocationId
+            val mandatory = mentionedInAction || isParticipant || isCurrentLocation
+
+            val ageTurns = max(0, input.currentTurnIndex - c.lastSeenTurnIndex)
+            val recencyDecay = exp(-ageTurns / 25.0) * 5.0
+            val pinnedBoost = if (c.isPinned) 4.0 else 0.0
+            val mandatoryBoost = if (mandatory) 100.0 else 0.0
+            val totalScore = mandatoryBoost + c.ftsRelevance + recencyDecay + c.importance + pinnedBoost
+            ScoredEntity(c, mandatory, totalScore)
+        }.sortedByDescending { it.score }
+
+        val relationsByNpc = input.relations.associateBy { it.npcId }
+        val sb = StringBuilder("[LOREBOOK & PARTICIPANTES]\n")
+        val includedIds = mutableListOf<String>()
+        var usedTokens = estimator.estimate(sb.toString())
+
+        for (item in scored) {
+            val c = item.candidate
+            val rel = relationsByNpc[c.id]
+            val aliveTag = if (!c.isAlive) " [MORTO]" else ""
+            val relTag = if (rel != null) " | Atitude:${rel.attitudeScore}" else ""
+            val line = "- ${c.kind} ${c.name} (id:${c.id})$aliveTag$relTag: ${c.summaryCard}\n"
+            val lineTokens = estimator.estimate(line)
+            if (usedTokens + lineTokens <= tokenLimit || (item.mandatory && includedIds.isEmpty())) {
+                sb.append(line)
+                usedTokens += lineTokens
+                includedIds += c.id
+            }
+        }
+        return if (includedIds.isEmpty()) "" to emptyList() else sb.toString().trim() to includedIds
+    }
+
+    private fun buildSummariesBlock(input: ContextInput, tokenLimit: Int): String {
+        if (input.summaries.isEmpty()) return ""
+        val sb = StringBuilder("[RESUMOS & GANCHOS]\n")
+        val hooks = input.summaries.flatMap { it.openHooks }.distinct().take(5)
+        if (hooks.isNotEmpty()) {
+            sb.appendLine("Ganchos abertos: ${hooks.joinToString(" | ")}")
+        }
+        var usedTokens = estimator.estimate(sb.toString())
+        val ordered = input.summaries.sortedWith(
+            compareBy<ContextSummaryEntry> {
+                when (it.tier) {
+                    "CAMPAIGN" -> 0
+                    "SESSION" -> 1
+                    else -> 2
+                }
+            }.thenByDescending { it.toTurn }
+        )
+        for (summary in ordered) {
+            val line = "[${summary.tier} T${summary.fromTurn}-${summary.toTurn}] ${summary.text}\n"
+            val lineTokens = estimator.estimate(line)
+            if (usedTokens + lineTokens <= tokenLimit) {
+                sb.append(line)
+                usedTokens += lineTokens
+            }
+        }
+        return sb.toString().trim()
+    }
+
+    private fun buildRecentTurnsBlock(input: ContextInput, tokenLimit: Int): String {
+        if (input.recentTurns.isEmpty()) return ""
+        val orderedDesc = input.recentTurns.sortedByDescending { it.turnIndex }.take(12)
+        val selected = mutableListOf<ContextTurnEntry>()
+        val header = if (input.providerSwitched) {
+            "[TURNOS RECENTES — CONTINUIDADE DE VOZ (mantenha o mesmo tom e estilo)]\n"
+        } else {
+            "[TURNOS RECENTES]\n"
+        }
+        var usedTokens = estimator.estimate(header)
+
+        for ((idx, turn) in orderedDesc.withIndex()) {
+            val entryText = buildTurnEntryText(turn, forceFullNarration = input.providerSwitched && idx < 2)
+            val entryTokens = estimator.estimate(entryText)
+            if (usedTokens + entryTokens <= tokenLimit || selected.isEmpty()) {
+                selected += turn
+                usedTokens += entryTokens
+            } else {
+                break
+            }
+        }
+
+        return buildString {
+            append(header)
+            selected.sortedBy { it.turnIndex }.forEachIndexed { idx, turn ->
+                val isBridge = input.providerSwitched && idx >= selected.size - 2
+                append(buildTurnEntryText(turn, forceFullNarration = isBridge))
+            }
+        }.trim()
+    }
+
+    private fun buildTurnEntryText(turn: ContextTurnEntry, forceFullNarration: Boolean): String {
+        val narrationText = if (forceFullNarration || turn.narration.length <= 700) {
+            turn.narration
+        } else {
+            turn.narration.take(700) + "..."
+        }
+        return "T${turn.turnIndex} Jogador: ${turn.playerAction}\nT${turn.turnIndex} Mestre: $narrationText\n"
+    }
+
+    private fun buildUserActionBlock(input: ContextInput): String {
+        return "Ação do jogador (Turno ${input.currentTurnIndex}): ${input.playerAction.trim()}"
+    }
+
+    private fun trimToTokenLimit(text: String, maxTokens: Int): String {
+        if (estimator.estimate(text) <= maxTokens) return text
+        val maxChars = (maxTokens * estimator.charsPerToken).toInt().coerceAtLeast(80)
+        return if (text.length <= maxChars) text else text.take(maxChars - 3) + "..."
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/domain/context/ContextBuilder.kt =====
+
+
+===== FILE: app/src/main/java/com/example/domain/context/TokenEstimator.kt =====
+package com.example.domain.context
+
+import kotlin.math.ceil
+
+class TokenEstimator(
+    initialCharsPerToken: Double = 3.7,
+) {
+    @Volatile
+    var charsPerToken: Double = initialCharsPerToken.coerceIn(2.2, 5.5)
+        private set
+
+    fun estimate(text: String): Int {
+        if (text.isEmpty()) return 0
+        return ceil(text.length / charsPerToken).toInt().coerceAtLeast(1)
+    }
+
+    fun calibrate(promptCharsSent: Int, actualPromptTokens: Int) {
+        if (promptCharsSent <= 100 || actualPromptTokens <= 20) return
+        val observed = promptCharsSent.toDouble() / actualPromptTokens.toDouble()
+        val clamped = observed.coerceIn(2.2, 5.5)
+        charsPerToken = (charsPerToken * 0.7) + (clamped * 0.3)
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/domain/context/TokenEstimator.kt =====
+
+
+===== FILE: app/src/main/java/com/example/domain/dice/DiceEngine.kt =====
+package com.example.domain.dice
+
+import java.security.SecureRandom
+import kotlin.math.max
+import kotlin.math.min
+
+fun interface RandomSource {
+    fun nextInt(bound: Int): Int
+}
+
+object SecureRandomSource : RandomSource {
+    private val secureRandom = SecureRandom()
+    override fun nextInt(bound: Int): Int = secureRandom.nextInt(bound)
+}
+
+enum class AdvantageMode {
+    NORMAL,
+    ADVANTAGE,
+    DISADVANTAGE,
+}
+
+data class DieOutcome(
+    val sides: Int,
+    val value: Int,
+    val kept: Boolean = true,
+    val explodedFrom: Boolean = false,
+)
+
+data class DiceRollResult(
+    val expression: String,
+    val advantageMode: AdvantageMode,
+    val outcomes: List<DieOutcome>,
+    val flatModifier: Int,
+    val total: Int,
+    val isNatural20: Boolean,
+    val isNatural1: Boolean,
+)
+
+class DiceParseException(message: String) : IllegalArgumentException(message)
+
+class DiceEngine(
+    private val randomSource: RandomSource = SecureRandomSource,
+) {
+    private val tokenRegex = Regex("""([+-]?)(\d*)d(\d+)(!)?(?:(kh|kl|dl)(\d+))?|([+-]?\d+)""", RegexOption.IGNORE_CASE)
+
+    fun roll(
+        expression: String,
+        advantageMode: AdvantageMode = AdvantageMode.NORMAL,
+    ): DiceRollResult {
+        val normalized = expression.replace(" ", "").lowercase()
+        if (normalized.isBlank()) {
+            throw DiceParseException("Expressão de dados vazia.")
+        }
+
+        val matches = tokenRegex.findAll(normalized).toList()
+        val rebuilt = matches.joinToString("") { it.value }
+        if (matches.isEmpty() || rebuilt != normalized) {
+            throw DiceParseException("Notação de dados inválida: '$expression'")
+        }
+
+        val allOutcomes = mutableListOf<DieOutcome>()
+        var totalModifier = 0
+        var totalFromDice = 0
+        var firstD20Value: Int? = null
+
+        for (match in matches) {
+            val flatGroup = match.groups[7]?.value
+            if (flatGroup != null) {
+                totalModifier += flatGroup.toInt()
+                continue
+            }
+
+            val sign = if (match.groups[1]?.value == "-") -1 else 1
+            val count = match.groups[2]?.value?.takeIf { it.isNotEmpty() }?.toInt() ?: 1
+            val sides = match.groups[3]?.value?.toInt()
+                ?: throw DiceParseException("Número de lados ausente em '$expression'")
+            val exploding = match.groups[4]?.value == "!"
+            val filterOp = match.groups[5]?.value?.lowercase()
+            val filterCount = match.groups[6]?.value?.toInt()
+
+            if (count !in 1..100) {
+                throw DiceParseException("Quantidade de dados fora do limite (1..100): $count")
+            }
+            if (sides !in 2..1000) {
+                throw DiceParseException("Número de lados fora do limite (2..1000): $sides")
+            }
+
+            if (count == 1 && sides == 20 && advantageMode != AdvantageMode.NORMAL && filterOp == null && sign == 1) {
+                val r1 = rollSingle(20)
+                val r2 = rollSingle(20)
+                val chosen = if (advantageMode == AdvantageMode.ADVANTAGE) max(r1, r2) else min(r1, r2)
+                val r1Kept = r1 == chosen
+                val r2Kept = !r1Kept && r2 == chosen
+                allOutcomes += DieOutcome(20, r1, kept = r1Kept)
+                allOutcomes += DieOutcome(20, r2, kept = r2Kept)
+                totalFromDice += chosen
+                if (firstD20Value == null) firstD20Value = chosen
+                continue
+            }
+
+            val rolled = mutableListOf<DieOutcome>()
+            for (i in 0 until count) {
+                val initial = rollSingle(sides)
+                rolled += DieOutcome(sides, initial, kept = true, explodedFrom = false)
+                if (exploding && sides >= 2) {
+                    var current = initial
+                    var explosions = 0
+                    while (current == sides && explosions < 20) {
+                        current = rollSingle(sides)
+                        rolled += DieOutcome(sides, current, kept = true, explodedFrom = true)
+                        explosions++
+                    }
+                }
+            }
+
+            val adjusted = applyFilter(rolled, filterOp, filterCount)
+            allOutcomes += adjusted
+            val termSum = adjusted.filter { it.kept }.sumOf { it.value }
+            totalFromDice += sign * termSum
+
+            if (count == 1 && sides == 20 && sign == 1 && firstD20Value == null) {
+                firstD20Value = adjusted.firstOrNull { it.kept }?.value
+            }
+        }
+
+        val total = totalFromDice + totalModifier
+        return DiceRollResult(
+            expression = expression.trim(),
+            advantageMode = advantageMode,
+            outcomes = allOutcomes,
+            flatModifier = totalModifier,
+            total = total,
+            isNatural20 = firstD20Value == 20,
+            isNatural1 = firstD20Value == 1,
+        )
+    }
+
+    private fun rollSingle(sides: Int): Int = randomSource.nextInt(sides) + 1
+
+    private fun applyFilter(
+        outcomes: List<DieOutcome>,
+        filterOp: String?,
+        filterCount: Int?,
+    ): List<DieOutcome> {
+        if (filterOp == null || filterCount == null) return outcomes
+        val k = filterCount.coerceIn(0, outcomes.size)
+        val indexedSorted = outcomes.withIndex().sortedBy { it.value.value }
+        val keptIndices: Set<Int> = when (filterOp) {
+            "kh" -> indexedSorted.takeLast(k).map { it.index }.toSet()
+            "kl" -> indexedSorted.take(k).map { it.index }.toSet()
+            "dl" -> indexedSorted.drop(k).map { it.index }.toSet()
+            else -> outcomes.indices.toSet()
+        }
+        return outcomes.mapIndexed { idx, outcome ->
+            outcome.copy(kept = idx in keptIndices)
+        }
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/domain/dice/DiceEngine.kt =====
+
+
+===== FILE: app/src/main/java/com/example/domain/facts/FactInvariantChecker.kt =====
+package com.example.domain.facts
+
+import com.example.domain.protocol.FactDeltaDto
+import com.example.domain.protocol.StructuredTurnPayload
+
+data class CanonicalFact(
+    val id: String,
+    val subject: String,
+    val predicate: String,
+    val objectValue: String,
+    val importance: Int,
+    val visibility: FactVisibility,
+    val knownBy: Set<String>,
+    val status: FactStatus = FactStatus.ACTIVE,
+    val supersedesFactId: String? = null,
+    val supersedeReason: String? = null,
+    val originTurnIndex: Int,
+)
+
+enum class FactVisibility {
+    PLAYER_KNOWN,
+    DM_ONLY,
+}
+
+enum class FactStatus {
+    ACTIVE,
+    SUPERSEDED,
+}
+
+data class EntityLifecycleSnapshot(
+    val id: String,
+    val name: String,
+    val isAlive: Boolean,
+)
+
+data class InvariantViolation(
+    val code: String,
+    val messagePtBr: String,
+)
+
+data class FactValidationReport(
+    val isValid: Boolean,
+    val violations: List<InvariantViolation>,
+    val factsToSupersede: Map<String, String>,
+)
+
+class FactInvariantChecker {
+
+    private val exclusivePredicates = setOf(
+        "estado",
+        "vivo_ou_morto",
+        "local",
+        "localizacao",
+        "dono",
+        "posse",
+        "relacao",
+        "lealdade",
+    )
+
+    fun validatePayloadInvariants(
+        payload: StructuredTurnPayload,
+        activeFacts: List<CanonicalFact>,
+        knownEntities: List<EntityLifecycleSnapshot>,
+    ): FactValidationReport {
+        val violations = mutableListOf<InvariantViolation>()
+        val toSupersede = mutableMapOf<String, String>()
+
+        val deadEntitiesByIdOrName = buildMap<String, EntityLifecycleSnapshot> {
+            knownEntities.filter { !it.isAlive }.forEach { entity ->
+                put(entity.id.lowercase(), entity)
+                put(entity.name.lowercase(), entity)
+            }
+        }
+        val deadNamesFromFacts = activeFacts
+            .filter {
+                it.status == FactStatus.ACTIVE &&
+                    it.predicate.normalizeKey() in setOf("estado", "vivo_ou_morto") &&
+                    it.objectValue.normalizeKey() in setOf("morto", "morta", "falecido", "falecida", "destruido")
+            }
+            .map { it.subject.normalizeKey() }
+            .toSet()
+
+        val resurrectedSubjects = payload.facts
+            .filter {
+                !it.supersedes.isNullOrBlank() &&
+                    !it.supersedeReason.isNullOrBlank() &&
+                    it.obj.normalizeKey() in setOf("vivo", "viva", "ressuscitado", "ressuscitada")
+            }
+            .map { it.subj.normalizeKey() }
+            .toSet()
+
+        for (npcDelta in payload.npcs) {
+            val key = npcDelta.id.normalizeKey()
+            val deadSnapshot = deadEntitiesByIdOrName[key]
+            val isDeadByEntity = deadSnapshot != null
+            val isDeadByFact = key in deadNamesFromFacts || (deadSnapshot?.name?.normalizeKey() in deadNamesFromFacts)
+            val isResurrected = key in resurrectedSubjects || (deadSnapshot?.name?.normalizeKey() in resurrectedSubjects)
+            if ((isDeadByEntity || isDeadByFact) && !isResurrected) {
+                violations += InvariantViolation(
+                    code = "DEAD_NPC_ACTION",
+                    messagePtBr = "Entidade morta '${npcDelta.id}' não pode agir ou sofrer mudança sem fato explícito de ressurreição.",
+                )
+            }
+        }
+
+        for (hpDelta in payload.state.hp) {
+            val key = hpDelta.who.normalizeKey()
+            if (key != "player" && key != "jogador") {
+                val deadSnapshot = deadEntitiesByIdOrName[key]
+                val isDead = deadSnapshot != null || key in deadNamesFromFacts
+                val isResurrected = key in resurrectedSubjects || (deadSnapshot?.name?.normalizeKey() in resurrectedSubjects)
+                if (isDead && !isResurrected) {
+                    violations += InvariantViolation(
+                        code = "DEAD_ENTITY_HP_DELTA",
+                        messagePtBr = "Entidade morta '${hpDelta.who}' não pode receber delta de PV sem fato explícito de ressurreição.",
+                    )
+                }
+            }
+        }
+
+        val activeFactById = activeFacts.filter { it.status == FactStatus.ACTIVE }.associateBy { it.id }
+
+        for (newFact in payload.facts) {
+            if (!newFact.supersedes.isNullOrBlank()) {
+                val target = activeFactById[newFact.supersedes]
+                if (target == null) {
+                    violations += InvariantViolation(
+                        code = "UNKNOWN_SUPERSEDE_TARGET",
+                        messagePtBr = "Fato antigo '${newFact.supersedes}' não encontrado entre fatos ativos para substituição.",
+                    )
+                } else if (newFact.supersedeReason.isNullOrBlank()) {
+                    violations += InvariantViolation(
+                        code = "MISSING_SUPERSEDE_REASON",
+                        messagePtBr = "Substituição do fato '${newFact.supersedes}' exige motivo explícito.",
+                    )
+                } else {
+                    toSupersede[target.id] = newFact.supersedeReason.trim()
+                }
+                continue
+            }
+
+            val normPred = newFact.pred.normalizeKey()
+            if (normPred in exclusivePredicates) {
+                val conflicting = activeFacts.firstOrNull { existing ->
+                    existing.status == FactStatus.ACTIVE &&
+                        existing.subject.normalizeKey() == newFact.subj.normalizeKey() &&
+                        existing.predicate.normalizeKey() == normPred &&
+                        existing.objectValue.normalizeKey() != newFact.obj.normalizeKey()
+                }
+                if (conflicting != null) {
+                    violations += InvariantViolation(
+                        code = "SILENT_CONTRADICTION",
+                        messagePtBr = "Contradição silenciosa detectada para (${newFact.subj}, ${newFact.pred}): já existe '${conflicting.objectValue}' (id=${conflicting.id}). Use 'supersedes' com motivo explícito.",
+                    )
+                }
+            }
+        }
+
+        return FactValidationReport(
+            isValid = violations.isEmpty(),
+            violations = violations,
+            factsToSupersede = toSupersede,
+        )
+    }
+
+    fun filterForPlayerJournal(facts: List<CanonicalFact>): List<CanonicalFact> {
+        return facts.filter { it.status == FactStatus.ACTIVE && it.visibility == FactVisibility.PLAYER_KNOWN }
+    }
+
+    fun filterForSceneNpcKnowledge(
+        facts: List<CanonicalFact>,
+        sceneParticipantIds: Set<String>,
+    ): List<CanonicalFact> {
+        if (sceneParticipantIds.isEmpty()) return emptyList()
+        val normalizedParticipants = sceneParticipantIds.map { it.lowercase() }.toSet()
+        return facts.filter { fact ->
+            fact.status == FactStatus.ACTIVE && fact.knownBy.any { knower ->
+                val norm = knower.lowercase()
+                norm == "all" || norm in normalizedParticipants
+            }
+        }
+    }
+
+    private fun String.normalizeKey(): String =
+        lowercase()
+            .trim()
+            .replace("á", "a")
+            .replace("à", "a")
+            .replace("ã", "a")
+            .replace("â", "a")
+            .replace("é", "e")
+            .replace("ê", "e")
+            .replace("í", "i")
+            .replace("ó", "o")
+            .replace("ô", "o")
+            .replace("õ", "o")
+            .replace("ú", "u")
+            .replace("ç", "c")
+}
+
+===== END FILE: app/src/main/java/com/example/domain/facts/FactInvariantChecker.kt =====
+
+
+===== FILE: app/src/main/java/com/example/domain/llm/CapabilityMatrix.kt =====
+package com.example.domain.llm
+
+data class ModelCapabilities(
+    val maxContextTokens: Int,
+    val maxOutputTokens: Int,
+    val supportsSystemRole: Boolean,
+    val supportsJsonMode: Boolean,
+    val supportsStreaming: Boolean,
+    val supportsTemperature: Boolean,
+    val supportsPromptCacheControl: Boolean,
+    val inputCostPer1MTokensUsd: Double,
+    val outputCostPer1MTokensUsd: Double,
+)
+
+object CapabilityMatrix {
+
+    fun resolve(providerType: ProviderType, modelId: String): ModelCapabilities {
+        val m = modelId.lowercase().trim()
+
+        val isReasoningModel = m.startsWith("o1") ||
+            m.startsWith("o3") ||
+            m.startsWith("o4") ||
+            m.contains("deepseek-reasoner") ||
+            m.contains("-r1") ||
+            m.contains("qwq")
+
+        val base = when (providerType) {
+            ProviderType.OPENAI -> ModelCapabilities(
+                maxContextTokens = 128_000,
+                maxOutputTokens = 4_096,
+                supportsSystemRole = !m.startsWith("o1-mini") && !m.startsWith("o1-preview"),
+                supportsJsonMode = !isReasoningModel,
+                supportsStreaming = true,
+                supportsTemperature = !isReasoningModel,
+                supportsPromptCacheControl = false,
+                inputCostPer1MTokensUsd = if (m.contains("mini")) 0.15 else 2.50,
+                outputCostPer1MTokensUsd = if (m.contains("mini")) 0.60 else 10.00,
+            )
+            ProviderType.GEMINI -> ModelCapabilities(
+                maxContextTokens = 1_000_000,
+                maxOutputTokens = 8_192,
+                supportsSystemRole = true,
+                supportsJsonMode = true,
+                supportsStreaming = true,
+                supportsTemperature = true,
+                supportsPromptCacheControl = false,
+                inputCostPer1MTokensUsd = if (m.contains("flash")) 0.15 else 1.25,
+                outputCostPer1MTokensUsd = if (m.contains("flash")) 0.60 else 5.00,
+            )
+            ProviderType.CLAUDE -> ModelCapabilities(
+                maxContextTokens = 200_000,
+                maxOutputTokens = 4_096,
+                supportsSystemRole = true,
+                supportsJsonMode = false,
+                supportsStreaming = true,
+                supportsTemperature = !m.contains("thinking"),
+                supportsPromptCacheControl = true,
+                inputCostPer1MTokensUsd = if (m.contains("haiku")) 0.80 else 3.00,
+                outputCostPer1MTokensUsd = if (m.contains("haiku")) 4.00 else 15.00,
+            )
+            ProviderType.GROQ -> ModelCapabilities(
+                maxContextTokens = if (m.contains("8b")) 128_000 else 128_000,
+                maxOutputTokens = 4_096,
+                supportsSystemRole = true,
+                supportsJsonMode = !isReasoningModel,
+                supportsStreaming = true,
+                supportsTemperature = !isReasoningModel,
+                supportsPromptCacheControl = false,
+                inputCostPer1MTokensUsd = if (m.contains("8b")) 0.05 else 0.59,
+                outputCostPer1MTokensUsd = if (m.contains("8b")) 0.08 else 0.79,
+            )
+            ProviderType.OPENROUTER -> ModelCapabilities(
+                maxContextTokens = 128_000,
+                maxOutputTokens = 4_096,
+                supportsSystemRole = true,
+                supportsJsonMode = !isReasoningModel && !m.contains("claude"),
+                supportsStreaming = true,
+                supportsTemperature = !isReasoningModel,
+                supportsPromptCacheControl = m.contains("claude"),
+                inputCostPer1MTokensUsd = 1.50,
+                outputCostPer1MTokensUsd = 6.00,
+            )
+            ProviderType.DEEPSEEK -> ModelCapabilities(
+                maxContextTokens = 64_000,
+                maxOutputTokens = 4_096,
+                supportsSystemRole = true,
+                supportsJsonMode = !isReasoningModel,
+                supportsStreaming = true,
+                supportsTemperature = !isReasoningModel,
+                supportsPromptCacheControl = false,
+                inputCostPer1MTokensUsd = if (isReasoningModel) 0.55 else 0.27,
+                outputCostPer1MTokensUsd = if (isReasoningModel) 2.19 else 1.10,
+            )
+            ProviderType.XAI -> ModelCapabilities(
+                maxContextTokens = 131_072,
+                maxOutputTokens = 4_096,
+                supportsSystemRole = true,
+                supportsJsonMode = !isReasoningModel,
+                supportsStreaming = true,
+                supportsTemperature = !isReasoningModel,
+                supportsPromptCacheControl = false,
+                inputCostPer1MTokensUsd = if (m.contains("mini")) 0.30 else 3.00,
+                outputCostPer1MTokensUsd = if (m.contains("mini")) 0.50 else 15.00,
+            )
+            ProviderType.OPENAI_COMPATIBLE -> ModelCapabilities(
+                maxContextTokens = 32_768,
+                maxOutputTokens = 2_048,
+                supportsSystemRole = !isReasoningModel,
+                supportsJsonMode = false,
+                supportsStreaming = true,
+                supportsTemperature = !isReasoningModel,
+                supportsPromptCacheControl = false,
+                inputCostPer1MTokensUsd = 0.0,
+                outputCostPer1MTokensUsd = 0.0,
+            )
+        }
+        return base
+    }
+
+    fun estimateCostUsd(
+        capabilities: ModelCapabilities,
+        promptTokens: Int,
+        completionTokens: Int,
+        cachedTokens: Int = 0,
+    ): Double {
+        val uncachedPrompt = (promptTokens - cachedTokens).coerceAtLeast(0)
+        val cachedDiscounted = cachedTokens.coerceAtLeast(0) * 0.25
+        val inputCost = ((uncachedPrompt + cachedDiscounted) / 1_000_000.0) * capabilities.inputCostPer1MTokensUsd
+        val outputCost = (completionTokens.coerceAtLeast(0) / 1_000_000.0) * capabilities.outputCostPer1MTokensUsd
+        return inputCost + outputCost
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/domain/llm/CapabilityMatrix.kt =====
+
+
+===== FILE: app/src/main/java/com/example/domain/llm/LlmTransport.kt =====
+package com.example.domain.llm
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.concurrent.TimeUnit
+
+data class TransportResponse(
+    val code: Int,
+    val body: String,
+    val retryAfterHeader: String?,
+)
+
+data class StreamedTransportResponse(
+    val code: Int,
+    val rawBody: String,
+    val parsedBody: ParsedProviderBody?,
+    val retryAfterHeader: String?,
+)
+
+interface LlmTransport {
+    suspend fun postJson(request: HttpPreparedRequest, allowLocalHttp: Boolean): TransportResponse
+
+    suspend fun postJsonStream(
+        request: HttpPreparedRequest,
+        providerType: ProviderType,
+        allowLocalHttp: Boolean,
+        onTextDelta: (String) -> Unit,
+    ): StreamedTransportResponse {
+        val resp = postJson(request, allowLocalHttp)
+        return StreamedTransportResponse(
+            code = resp.code,
+            rawBody = resp.body,
+            parsedBody = null,
+            retryAfterHeader = resp.retryAfterHeader,
+        )
+    }
+}
+
+class OkHttpLlmTransport(
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build(),
+    private val sseParser: SseStreamParser = SseStreamParser(),
+    private val payloadCodec: ProviderPayloadCodec = ProviderPayloadCodec(),
+) : LlmTransport {
+
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    override suspend fun postJson(
+        request: HttpPreparedRequest,
+        allowLocalHttp: Boolean,
+    ): TransportResponse = withContext(Dispatchers.IO) {
+        when (val urlCheck = ProviderUrlPolicy.validate(request.url, allowLocalHttp)) {
+            is UrlValidationResult.Rejected -> throw SecurityException(urlCheck.reasonPtBr)
+            is UrlValidationResult.Valid -> Unit
+        }
+
+        val builder = Request.Builder()
+            .url(request.url)
+            .post(request.jsonBody.toRequestBody(jsonMediaType))
+
+        request.headers.forEach { (k, v) -> builder.addHeader(k, v) }
+
+        client.newCall(builder.build()).execute().use { response ->
+            TransportResponse(
+                code = response.code,
+                body = response.body?.string().orEmpty(),
+                retryAfterHeader = response.header("Retry-After"),
+            )
+        }
+    }
+
+    override suspend fun postJsonStream(
+        request: HttpPreparedRequest,
+        providerType: ProviderType,
+        allowLocalHttp: Boolean,
+        onTextDelta: (String) -> Unit,
+    ): StreamedTransportResponse = withContext(Dispatchers.IO) {
+        when (val urlCheck = ProviderUrlPolicy.validate(request.url, allowLocalHttp)) {
+            is UrlValidationResult.Rejected -> throw SecurityException(urlCheck.reasonPtBr)
+            is UrlValidationResult.Valid -> Unit
+        }
+
+        val builder = Request.Builder()
+            .url(request.url)
+            .addHeader("Accept", "text/event-stream")
+            .post(request.jsonBody.toRequestBody(jsonMediaType))
+
+        request.headers.forEach { (k, v) -> builder.addHeader(k, v) }
+
+        client.newCall(builder.build()).execute().use { response ->
+            val retryAfter = response.header("Retry-After")
+            if (response.code !in 200..299) {
+                return@withContext StreamedTransportResponse(
+                    code = response.code,
+                    rawBody = response.body?.string().orEmpty(),
+                    parsedBody = null,
+                    retryAfterHeader = retryAfter,
+                )
+            }
+
+            val contentType = response.header("Content-Type").orEmpty().lowercase()
+            val body = response.body ?: return@withContext StreamedTransportResponse(
+                code = response.code,
+                rawBody = "",
+                parsedBody = ParsedProviderBody.ParseError("Resposta de stream vazia."),
+                retryAfterHeader = retryAfter,
+            )
+
+            // Graceful fallback if server returned plain JSON instead of SSE
+            if (contentType.contains("application/json")) {
+                val raw = body.string()
+                val parsed = payloadCodec.parseResponse(providerType, raw)
+                if (parsed is ParsedProviderBody.Success) {
+                    onTextDelta(parsed.text)
+                }
+                return@withContext StreamedTransportResponse(
+                    code = response.code,
+                    rawBody = raw,
+                    parsedBody = parsed,
+                    retryAfterHeader = retryAfter,
+                )
+            }
+
+            val accumulated = StringBuilder()
+            var promptTokens = 0
+            var completionTokens = 0
+            var cachedTokens = 0
+            var blockedReason: String? = null
+
+            val source = body.source()
+            while (true) {
+                val line = source.readUtf8Line() ?: break
+                val delta = sseParser.parseDataLine(providerType, line) ?: continue
+                if (delta.blockedReason != null) {
+                    blockedReason = delta.blockedReason
+                }
+                if (delta.promptTokens > 0) promptTokens = delta.promptTokens
+                if (delta.completionTokens > 0) completionTokens = delta.completionTokens
+                if (delta.cachedTokens > 0) cachedTokens = delta.cachedTokens
+                if (delta.textDelta.isNotEmpty()) {
+                    accumulated.append(delta.textDelta)
+                    onTextDelta(delta.textDelta)
+                }
+                if (delta.isDone) break
+            }
+
+            val finalText = accumulated.toString()
+            val parsedResult = when {
+                blockedReason != null -> ParsedProviderBody.ContentBlocked(blockedReason!!)
+                finalText.isBlank() -> ParsedProviderBody.ParseError("Stream SSE concluído sem texto.")
+                else -> ParsedProviderBody.Success(
+                    text = finalText,
+                    promptTokens = promptTokens,
+                    completionTokens = completionTokens,
+                    cachedTokens = cachedTokens,
+                )
+            }
+
+            StreamedTransportResponse(
+                code = response.code,
+                rawBody = finalText,
+                parsedBody = parsedResult,
+                retryAfterHeader = retryAfter,
+            )
+        }
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/domain/llm/LlmTransport.kt =====
+
+
+===== FILE: app/src/main/java/com/example/domain/llm/ProviderErrorClassifier.kt =====
+package com.example.domain.llm
+
+import java.io.IOException
+import java.net.SocketTimeoutException
+
+sealed class ProviderFailure {
+    data class RateLimited(val retryAfterMs: Long, val detail: String) : ProviderFailure()
+    data class Unauthorized(val httpCode: Int, val detail: String) : ProviderFailure()
+    data class ContextTooLarge(val detail: String) : ProviderFailure()
+    data class ContentBlocked(val detail: String) : ProviderFailure()
+    data class Transient(val httpCode: Int?, val isTimeout: Boolean, val detail: String) : ProviderFailure()
+    data class FatalClientError(val httpCode: Int, val detail: String) : ProviderFailure()
+}
+
+object ProviderErrorClassifier {
+
+    private val contextOverflowKeywords = listOf(
+        "context_length_exceeded",
+        "maximum context length",
+        "too many tokens",
+        "exceeds the maximum",
+        "prompt is too long",
+        "input token count",
+        "token limit",
+    )
+
+    private val contentBlockKeywords = listOf(
+        "content_filter",
+        "safety",
+        "policy violation",
+        "blocked",
+        "prohibited_content",
+    )
+
+    private val jsonMessageRegex = Regex(""""message"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"""")
+
+    fun classifyHttpError(
+        httpCode: Int,
+        responseBody: String,
+        retryAfterHeader: String?,
+        consecutiveRateLimits: Int,
+    ): ProviderFailure {
+        val lower = responseBody.lowercase()
+        val serverMessage = extractServerMessage(responseBody)
+        return when (httpCode) {
+            429 -> {
+                val parsedRetryAfterSec = retryAfterHeader?.trim()?.toLongOrNull()
+                val delayMs = if (parsedRetryAfterSec != null && parsedRetryAfterSec > 0L) {
+                    parsedRetryAfterSec * 1_000L
+                } else {
+                    val shift = consecutiveRateLimits.coerceIn(0, 4)
+                    30_000L * (1L shl shift)
+                }
+                val suffix = serverMessage?.let { " ($it)" }.orEmpty()
+                ProviderFailure.RateLimited(delayMs, "HTTP 429: Limite de requisições/cota$suffix.")
+            }
+            401, 403 -> {
+                val suffix = serverMessage?.let { " ($it)" }.orEmpty()
+                ProviderFailure.Unauthorized(httpCode, "HTTP $httpCode: Chave inválida ou sem permissão$suffix.")
+            }
+            404 -> {
+                val suffix = serverMessage?.let { " ($it)" }.orEmpty()
+                ProviderFailure.FatalClientError(
+                    httpCode = 404,
+                    detail = "HTTP 404: Modelo ou endpoint não encontrado$suffix. Confira o ID do modelo em Config.",
+                )
+            }
+            400, 413, 422 -> {
+                if (contextOverflowKeywords.any { lower.contains(it) }) {
+                    ProviderFailure.ContextTooLarge("HTTP $httpCode: Contexto excedeu a janela do modelo.")
+                } else if (contentBlockKeywords.any { lower.contains(it) }) {
+                    ProviderFailure.ContentBlocked("HTTP $httpCode: Conteúdo bloqueado pelo provedor.")
+                } else {
+                    ProviderFailure.FatalClientError(httpCode, "HTTP $httpCode: ${serverMessage ?: responseBody.take(180)}")
+                }
+            }
+            503 -> {
+                val suffix = serverMessage?.let { " ($it)" }.orEmpty()
+                ProviderFailure.Transient(
+                    httpCode = 503,
+                    isTimeout = false,
+                    detail = "HTTP 503: Modelo temporariamente sobrecarregado no provedor$suffix. Aguarde alguns segundos ou troque para 'gemini-2.5-flash' em Config.",
+                )
+            }
+            in 500..599, 408 -> {
+                val suffix = serverMessage?.let { " ($it)" }.orEmpty()
+                ProviderFailure.Transient(
+                    httpCode = httpCode,
+                    isTimeout = httpCode == 408 || httpCode == 504,
+                    detail = "HTTP $httpCode: Erro temporário do servidor$suffix.",
+                )
+            }
+            else -> ProviderFailure.Transient(httpCode, false, "HTTP $httpCode: ${serverMessage ?: responseBody.take(140)}")
+        }
+    }
+
+    private fun extractServerMessage(responseBody: String): String? {
+        val match = jsonMessageRegex.find(responseBody)?.groupValues?.getOrNull(1)
+        val raw = (match ?: responseBody).replace("\\n", " ").replace("\\\"", "\"").trim()
+        return raw.takeIf { it.isNotBlank() }?.take(140)
+    }
+
+    fun classifyException(error: Throwable): ProviderFailure {
+        val isTimeout = error is SocketTimeoutException ||
+            (error.message?.contains("timeout", ignoreCase = true) == true)
+        return ProviderFailure.Transient(
+            httpCode = null,
+            isTimeout = isTimeout,
+            detail = if (error is IOException) {
+                if (isTimeout) "Tempo limite esgotado na conexão." else "Falha de rede: ${error.message ?: "IOException"}"
+            } else {
+                error.message ?: error::class.java.simpleName
+            },
+        )
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/domain/llm/ProviderErrorClassifier.kt =====
+
+
+===== FILE: app/src/main/java/com/example/domain/llm/ProviderPayloadCodec.kt =====
+package com.example.domain.llm
+
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+
+data class HttpPreparedRequest(
+    val url: String,
+    val headers: Map<String, String>,
+    val jsonBody: String,
+)
+
+sealed class ParsedProviderBody {
+    data class Success(
+        val text: String,
+        val promptTokens: Int,
+        val completionTokens: Int,
+        val cachedTokens: Int,
+    ) : ParsedProviderBody()
+
+    data class ContentBlocked(val reason: String) : ParsedProviderBody()
+    data class ParseError(val reason: String) : ParsedProviderBody()
+}
+
+class ProviderPayloadCodec(
+    private val moshi: Moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build(),
+) {
+    private val mapType = Types.newParameterizedType(
+        Map::class.java,
+        String::class.java,
+        Any::class.java,
+    )
+    private val mapAdapter = moshi.adapter<Map<String, Any?>>(mapType)
+
+    fun buildRequest(
+        providerType: ProviderType,
+        baseUrl: String,
+        apiKey: String,
+        modelId: String,
+        request: LlmRequestPayload,
+        capabilities: ModelCapabilities,
+        stream: Boolean = false,
+    ): HttpPreparedRequest {
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        return when (providerType) {
+            ProviderType.GEMINI -> buildGeminiRequest(cleanBase, apiKey, modelId, request, capabilities, stream)
+            ProviderType.CLAUDE -> buildClaudeRequest(cleanBase, apiKey, modelId, request, capabilities, stream)
+            else -> buildOpenAiStyleRequest(providerType, cleanBase, apiKey, modelId, request, capabilities, stream)
+        }
+    }
+
+    fun parseResponse(providerType: ProviderType, responseBody: String): ParsedProviderBody {
+        val root = try {
+            mapAdapter.fromJson(responseBody)
+        } catch (t: Throwable) {
+            return ParsedProviderBody.ParseError("JSON de resposta inválido: ${t.message}")
+        } ?: return ParsedProviderBody.ParseError("Corpo de resposta vazio.")
+
+        return when (providerType) {
+            ProviderType.GEMINI -> parseGeminiResponse(root)
+            ProviderType.CLAUDE -> parseClaudeResponse(root)
+            else -> parseOpenAiStyleResponse(root)
+        }
+    }
+
+    private fun buildOpenAiStyleRequest(
+        providerType: ProviderType,
+        baseUrl: String,
+        apiKey: String,
+        modelId: String,
+        request: LlmRequestPayload,
+        capabilities: ModelCapabilities,
+        stream: Boolean,
+    ): HttpPreparedRequest {
+        val messages = mutableListOf<Map<String, String>>()
+        val systemFull = listOf(request.systemPromptPrefix, request.dynamicMemoryContext)
+            .filter { it.isNotBlank() }
+            .joinToString("\n\n")
+
+        if (capabilities.supportsSystemRole && systemFull.isNotBlank()) {
+            messages += mapOf("role" to "system", "content" to systemFull)
+        }
+
+        request.historyMessages.forEachIndexed { idx, msg ->
+            val role = if (msg.role.equals("assistant", ignoreCase = true)) "assistant" else "user"
+            val content = if (!capabilities.supportsSystemRole && idx == 0 && systemFull.isNotBlank()) {
+                "$systemFull\n\n${msg.content}"
+            } else {
+                msg.content
+            }
+            messages += mapOf("role" to role, "content" to content)
+        }
+
+        val finalUserContent = if (!capabilities.supportsSystemRole && request.historyMessages.isEmpty() && systemFull.isNotBlank()) {
+            "$systemFull\n\n${request.userPrompt}"
+        } else {
+            request.userPrompt
+        }
+        messages += mapOf("role" to "user", "content" to finalUserContent)
+
+        val cleanModel = modelId.trim()
+        val cleanKey = apiKey.trim()
+        val clampedMaxOut = request.maxOutputTokens.coerceAtMost(capabilities.maxOutputTokens)
+        val body = linkedMapOf<String, Any>(
+            "model" to cleanModel,
+            "messages" to messages,
+            "stream" to stream,
+        )
+        if (!capabilities.supportsTemperature) {
+            // Reasoning models (o1/o3/o4) use max_completion_tokens and omit temperature
+            body["max_completion_tokens"] = clampedMaxOut
+        } else {
+            body["max_tokens"] = clampedMaxOut
+            body["temperature"] = request.temperature
+        }
+        if (request.preferJsonMode && capabilities.supportsJsonMode) {
+            body["response_format"] = mapOf("type" to "json_object")
+        }
+
+        val headers = linkedMapOf(
+            "Content-Type" to "application/json",
+        )
+        if (cleanKey.isNotBlank()) {
+            headers["Authorization"] = "Bearer $cleanKey"
+        }
+        if (providerType == ProviderType.OPENROUTER) {
+            headers["HTTP-Referer"] = "https://grimorio-ia.local"
+            headers["X-Title"] = "Grimorio IA"
+        }
+
+        val endpoint = if (baseUrl.endsWith("/chat/completions")) baseUrl else "$baseUrl/chat/completions"
+        return HttpPreparedRequest(
+            url = endpoint,
+            headers = headers,
+            jsonBody = mapAdapter.toJson(body),
+        )
+    }
+
+    private fun buildGeminiRequest(
+        baseUrl: String,
+        apiKey: String,
+        modelId: String,
+        request: LlmRequestPayload,
+        capabilities: ModelCapabilities,
+        stream: Boolean,
+    ): HttpPreparedRequest {
+        val systemFull = listOf(request.systemPromptPrefix, request.dynamicMemoryContext)
+            .filter { it.isNotBlank() }
+            .joinToString("\n\n")
+
+        val contents = mutableListOf<Map<String, Any>>()
+        for (msg in request.historyMessages) {
+            val geminiRole = if (msg.role.equals("assistant", ignoreCase = true) ||
+                msg.role.equals("model", ignoreCase = true)
+            ) "model" else "user"
+            contents += mapOf(
+                "role" to geminiRole,
+                "parts" to listOf(mapOf("text" to msg.content)),
+            )
+        }
+        contents += mapOf(
+            "role" to "user",
+            "parts" to listOf(mapOf("text" to request.userPrompt)),
+        )
+
+        val generationConfig = linkedMapOf<String, Any>(
+            "maxOutputTokens" to request.maxOutputTokens.coerceAtMost(capabilities.maxOutputTokens),
+        )
+        if (capabilities.supportsTemperature) {
+            generationConfig["temperature"] = request.temperature
+        }
+        if (request.preferJsonMode && capabilities.supportsJsonMode) {
+            generationConfig["responseMimeType"] = "application/json"
+        }
+
+        val body = linkedMapOf<String, Any>(
+            "contents" to contents,
+            "generationConfig" to generationConfig,
+        )
+        if (systemFull.isNotBlank()) {
+            body["systemInstruction"] = mapOf(
+                "parts" to listOf(mapOf("text" to systemFull))
+            )
+        }
+
+        val action = if (stream) "streamGenerateContent?alt=sse" else "generateContent"
+        val cleanModel = modelId.trim().removePrefix("models/")
+        return HttpPreparedRequest(
+            url = "$baseUrl/models/$cleanModel:$action",
+            headers = mapOf(
+                "Content-Type" to "application/json",
+                "x-goog-api-key" to apiKey.trim(),
+            ),
+            jsonBody = mapAdapter.toJson(body),
+        )
+    }
+
+    private fun buildClaudeRequest(
+        baseUrl: String,
+        apiKey: String,
+        modelId: String,
+        request: LlmRequestPayload,
+        capabilities: ModelCapabilities,
+        stream: Boolean,
+    ): HttpPreparedRequest {
+        val systemBlocks = mutableListOf<Map<String, Any>>()
+        if (request.systemPromptPrefix.isNotBlank()) {
+            val prefixBlock = linkedMapOf<String, Any>(
+                "type" to "text",
+                "text" to request.systemPromptPrefix,
+            )
+            if (capabilities.supportsPromptCacheControl) {
+                prefixBlock["cache_control"] = mapOf("type" to "ephemeral")
+            }
+            systemBlocks += prefixBlock
+        }
+        if (request.dynamicMemoryContext.isNotBlank()) {
+            systemBlocks += mapOf(
+                "type" to "text",
+                "text" to request.dynamicMemoryContext,
+            )
+        }
+
+        // Claude strictly requires alternating user/assistant messages starting with user
+        val rawMessages = request.historyMessages + ChatTurnMessage("user", request.userPrompt)
+        val mergedAlternating = mutableListOf<MutableMap<String, String>>()
+        for (msg in rawMessages) {
+            val normalizedRole = if (msg.role.equals("assistant", ignoreCase = true)) "assistant" else "user"
+            val last = mergedAlternating.lastOrNull()
+            if (last == null) {
+                if (normalizedRole == "assistant") {
+                    mergedAlternating += mutableMapOf("role" to "user", "content" to "(Início da cena)")
+                }
+                mergedAlternating += mutableMapOf("role" to normalizedRole, "content" to msg.content)
+            } else if (last["role"] == normalizedRole) {
+                last["content"] = "${last["content"]}\n\n${msg.content}"
+            } else {
+                mergedAlternating += mutableMapOf("role" to normalizedRole, "content" to msg.content)
+            }
+        }
+
+        val body = linkedMapOf<String, Any>(
+            "model" to modelId.trim(),
+            "max_tokens" to request.maxOutputTokens.coerceAtMost(capabilities.maxOutputTokens),
+            "messages" to mergedAlternating,
+            "stream" to stream,
+        )
+        if (systemBlocks.isNotEmpty()) {
+            body["system"] = systemBlocks
+        }
+        if (capabilities.supportsTemperature) {
+            body["temperature"] = request.temperature
+        }
+
+        val endpoint = if (baseUrl.endsWith("/messages")) baseUrl else "$baseUrl/messages"
+        return HttpPreparedRequest(
+            url = endpoint,
+            headers = mapOf(
+                "Content-Type" to "application/json",
+                "x-api-key" to apiKey.trim(),
+                "anthropic-version" to "2023-06-01",
+            ),
+            jsonBody = mapAdapter.toJson(body),
+        )
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun parseOpenAiStyleResponse(root: Map<String, Any?>): ParsedProviderBody {
+        val choices = root["choices"] as? List<Map<String, Any?>>
+            ?: return ParsedProviderBody.ParseError("Campo 'choices' ausente na resposta.")
+        val first = choices.firstOrNull()
+            ?: return ParsedProviderBody.ParseError("Lista 'choices' vazia.")
+
+        val finishReason = first["finish_reason"]?.toString()?.lowercase()
+        if (finishReason == "content_filter") {
+            return ParsedProviderBody.ContentBlocked("Resposta bloqueada pelo filtro de conteúdo do provedor.")
+        }
+
+        val message = first["message"] as? Map<String, Any?>
+            ?: return ParsedProviderBody.ParseError("Campo 'message' ausente em choice.")
+        val refusal = message["refusal"]?.toString()
+        if (!refusal.isNullOrBlank()) {
+            return ParsedProviderBody.ContentBlocked(refusal)
+        }
+        val content = message["content"]?.toString().orEmpty()
+        if (content.isBlank()) {
+            return ParsedProviderBody.ParseError("Conteúdo de texto vazio retornado pelo modelo.")
+        }
+
+        val usage = root["usage"] as? Map<String, Any?>
+        val promptTokens = usage?.get("prompt_tokens").asInt()
+        val completionTokens = usage?.get("completion_tokens").asInt()
+        val promptDetails = usage?.get("prompt_tokens_details") as? Map<String, Any?>
+        val cachedTokens = promptDetails?.get("cached_tokens").asInt()
+            .takeIf { it > 0 } ?: usage?.get("prompt_cache_hit_tokens").asInt()
+
+        return ParsedProviderBody.Success(
+            text = content,
+            promptTokens = promptTokens,
+            completionTokens = completionTokens,
+            cachedTokens = cachedTokens,
+        )
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun parseGeminiResponse(root: Map<String, Any?>): ParsedProviderBody {
+        val promptFeedback = root["promptFeedback"] as? Map<String, Any?>
+        val blockReason = promptFeedback?.get("blockReason")?.toString()
+        if (!blockReason.isNullOrBlank()) {
+            return ParsedProviderBody.ContentBlocked("Gemini bloqueou o prompt: $blockReason")
+        }
+
+        val candidates = root["candidates"] as? List<Map<String, Any?>>
+            ?: return ParsedProviderBody.ParseError("Campo 'candidates' ausente na resposta Gemini.")
+        val first = candidates.firstOrNull()
+            ?: return ParsedProviderBody.ParseError("Lista 'candidates' vazia.")
+
+        val finishReason = first["finishReason"]?.toString()?.uppercase()
+        if (finishReason in setOf("SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII")) {
+            return ParsedProviderBody.ContentBlocked("Gemini bloqueou a saída: $finishReason")
+        }
+
+        val content = first["content"] as? Map<String, Any?>
+        val parts = content?.get("parts") as? List<Map<String, Any?>>
+        val text = parts.orEmpty()
+            .mapNotNull { it["text"]?.toString() }
+            .joinToString("")
+        if (text.isBlank()) {
+            return ParsedProviderBody.ParseError("Nenhum texto retornado em candidates[0].content.parts.")
+        }
+
+        val usage = root["usageMetadata"] as? Map<String, Any?>
+        return ParsedProviderBody.Success(
+            text = text,
+            promptTokens = usage?.get("promptTokenCount").asInt(),
+            completionTokens = usage?.get("candidatesTokenCount").asInt(),
+            cachedTokens = usage?.get("cachedContentTokenCount").asInt(),
+        )
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun parseClaudeResponse(root: Map<String, Any?>): ParsedProviderBody {
+        val stopReason = root["stop_reason"]?.toString()?.lowercase()
+        if (stopReason == "refusal") {
+            return ParsedProviderBody.ContentBlocked("Claude recusou gerar a resposta.")
+        }
+
+        val contentBlocks = root["content"] as? List<Map<String, Any?>>
+            ?: return ParsedProviderBody.ParseError("Campo 'content' ausente na resposta Claude.")
+        val text = contentBlocks
+            .filter { it["type"]?.toString() == "text" }
+            .mapNotNull { it["text"]?.toString() }
+            .joinToString("")
+        if (text.isBlank()) {
+            return ParsedProviderBody.ParseError("Nenhum bloco de texto retornado pelo Claude.")
+        }
+
+        val usage = root["usage"] as? Map<String, Any?>
+        return ParsedProviderBody.Success(
+            text = text,
+            promptTokens = usage?.get("input_tokens").asInt(),
+            completionTokens = usage?.get("output_tokens").asInt(),
+            cachedTokens = usage?.get("cache_read_input_tokens").asInt(),
+        )
+    }
+
+    private fun Any?.asInt(): Int = when (this) {
+        is Number -> this.toInt()
+        is String -> this.toIntOrNull() ?: 0
+        else -> 0
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/domain/llm/ProviderPayloadCodec.kt =====
+
+
+===== FILE: app/src/main/java/com/example/domain/llm/ProviderRouter.kt =====
+package com.example.domain.llm
+
+import com.example.domain.context.TokenEstimator
+import kotlinx.coroutines.delay
+import java.util.UUID
+
+data class RoutableProviderKey(
+    val id: String,
+    val providerType: ProviderType,
+    val label: String,
+    val baseUrl: String,
+    val allowLocalHttp: Boolean,
+    val apiKeyPlaintext: String,
+    val modelId: String,
+    val narrationPriority: Int,
+    val maintenancePriority: Int,
+    val isEnabled: Boolean,
+    val cooldownUntilEpochMs: Long,
+    val consecutiveFailures: Int,
+)
+
+data class RouterCallLogEntry(
+    val id: String,
+    val campaignId: String?,
+    val sessionId: String?,
+    val turnId: String?,
+    val taskRole: TaskRole,
+    val providerId: String,
+    val modelId: String,
+    val keyAlias: String,
+    val promptTokensEstimated: Int,
+    val promptTokensActual: Int,
+    val completionTokensActual: Int,
+    val cachedTokensActual: Int,
+    val latencyMs: Long,
+    val estimatedCostUsd: Double,
+    val status: String,
+    val errorDetail: String?,
+    val createdAtEpochMs: Long,
+)
+
+interface ProviderKeyStore {
+    suspend fun listKeysForTask(taskRole: TaskRole): List<RoutableProviderKey>
+    suspend fun markCooldown(keyId: String, cooldownUntilEpochMs: Long, consecutiveFailures: Int)
+    suspend fun disableKey(keyId: String, reasonPtBr: String)
+    suspend fun resetHealth(keyId: String)
+    suspend fun recordCallLog(entry: RouterCallLogEntry)
+}
+
+sealed class RouterOutcome {
+    data class Success(val response: LlmResponse) : RouterOutcome()
+    data class AllFailed(
+        val warnings: List<String>,
+        val lastErrorPtBr: String,
+        val shouldQueuePendingAction: Boolean = true,
+    ) : RouterOutcome()
+}
+
+class ProviderRouter(
+    private val keyStore: ProviderKeyStore,
+    private val transport: LlmTransport,
+    private val payloadCodec: ProviderPayloadCodec = ProviderPayloadCodec(),
+    private val tokenEstimator: TokenEstimator = TokenEstimator(),
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val retryDelayMs: Long = 1_200L,
+) {
+    suspend fun execute(
+        campaignId: String?,
+        sessionId: String?,
+        turnId: String?,
+        taskRole: TaskRole,
+        onStreamDelta: ((String) -> Unit)? = null,
+        requestBuilder: (capabilities: ModelCapabilities, shrinkFactor: Double) -> LlmRequestPayload,
+    ): RouterOutcome {
+        val now = clockMs()
+        val allCandidates = keyStore.listKeysForTask(taskRole)
+            .filter { it.isEnabled }
+            .sortedBy { if (taskRole.usesMaintenanceList) it.maintenancePriority else it.narrationPriority }
+
+        if (allCandidates.isEmpty()) {
+            return RouterOutcome.AllFailed(
+                warnings = emptyList(),
+                lastErrorPtBr = "Nenhuma chave de IA ativa configurada.",
+                shouldQueuePendingAction = true,
+            )
+        }
+
+        val nonCooling = allCandidates.filter { it.cooldownUntilEpochMs <= now }
+        val readyKeys = if (nonCooling.isNotEmpty()) {
+            nonCooling
+        } else if (allCandidates.size == 1 && (allCandidates.first().cooldownUntilEpochMs - now) <= 15_000L) {
+            // Single key in short transient cooldown: allow manual retry immediately
+            allCandidates
+        } else {
+            return RouterOutcome.AllFailed(
+                warnings = listOf("Todas as chaves estão em descanso temporário (cooldown)."),
+                lastErrorPtBr = "Todos os provedores estão temporariamente indisponíveis.",
+                shouldQueuePendingAction = true,
+            )
+        }
+
+        val warnings = mutableListOf<String>()
+        var lastError = "Falha desconhecida ao chamar provedor."
+
+        for (key in readyKeys) {
+            val capabilities = CapabilityMatrix.resolve(key.providerType, key.modelId)
+            var shrinkFactor = 1.0
+            var transientRetries = 0
+            var contextShrinkAttempted = false
+            var fallbackToNonStream = false
+
+            while (true) {
+                val request = requestBuilder(capabilities, shrinkFactor)
+                val useStream = onStreamDelta != null && !fallbackToNonStream
+                val prepared = payloadCodec.buildRequest(
+                    providerType = key.providerType,
+                    baseUrl = key.baseUrl,
+                    apiKey = key.apiKeyPlaintext,
+                    modelId = key.modelId,
+                    request = request,
+                    capabilities = capabilities,
+                    stream = useStream,
+                )
+                val promptCharCount = prepared.jsonBody.length
+                val estimatedPromptTokens = tokenEstimator.estimate(
+                    request.systemPromptPrefix + request.dynamicMemoryContext + request.userPrompt
+                )
+                val startMs = clockMs()
+
+                val streamedResult = try {
+                    if (useStream) {
+                        Result.success(
+                            transport.postJsonStream(
+                                request = prepared,
+                                providerType = key.providerType,
+                                allowLocalHttp = key.allowLocalHttp,
+                                onTextDelta = onStreamDelta!!,
+                            )
+                        )
+                    } else {
+                        val plain = transport.postJson(prepared, key.allowLocalHttp)
+                        Result.success(
+                            StreamedTransportResponse(
+                                code = plain.code,
+                                rawBody = plain.body,
+                                parsedBody = null,
+                                retryAfterHeader = plain.retryAfterHeader,
+                            )
+                        )
+                    }
+                } catch (sec: SecurityException) {
+                    Result.failure(sec)
+                } catch (t: Throwable) {
+                    Result.failure(t)
+                }
+
+                val latency = (clockMs() - startMs).coerceAtLeast(1L)
+
+                if (streamedResult.isFailure) {
+                    val err = streamedResult.exceptionOrNull()!!
+                    if (err is SecurityException) {
+                        val msg = err.message ?: "URL bloqueada pela política HTTPS."
+                        warnings += "${key.label}: $msg"
+                        lastError = msg
+                        keyStore.disableKey(key.id, msg)
+                        logFailure(campaignId, sessionId, turnId, taskRole, key, estimatedPromptTokens, latency, "HTTP_ERROR", msg)
+                        break
+                    }
+                    val classified = ProviderErrorClassifier.classifyException(err) as ProviderFailure.Transient
+                    lastError = classified.detail
+                    val status = if (classified.isTimeout) "TIMEOUT" else "HTTP_ERROR"
+                    logFailure(campaignId, sessionId, turnId, taskRole, key, estimatedPromptTokens, latency, status, classified.detail)
+                    if (transientRetries < 1) {
+                        transientRetries++
+                        fallbackToNonStream = true
+                        if (retryDelayMs > 0L) delay(retryDelayMs)
+                        continue
+                    }
+                    tripTransientFailure(key, clockMs())
+                    warnings += "${key.label}: ${classified.detail}"
+                    break
+                }
+
+                val http = streamedResult.getOrThrow()
+                if (http.code !in 200..299) {
+                    val failure = ProviderErrorClassifier.classifyHttpError(
+                        httpCode = http.code,
+                        responseBody = http.rawBody,
+                        retryAfterHeader = http.retryAfterHeader,
+                        consecutiveRateLimits = key.consecutiveFailures,
+                    )
+                    when (failure) {
+                        is ProviderFailure.RateLimited -> {
+                            lastError = failure.detail
+                            warnings += "${key.label}: ${failure.detail}"
+                            keyStore.markCooldown(key.id, clockMs() + failure.retryAfterMs, key.consecutiveFailures + 1)
+                            logFailure(campaignId, sessionId, turnId, taskRole, key, estimatedPromptTokens, latency, "HTTP_ERROR", failure.detail)
+                            break
+                        }
+                        is ProviderFailure.Unauthorized -> {
+                            lastError = failure.detail
+                            warnings += "Chave '${key.label}' desativada: ${failure.detail}"
+                            keyStore.disableKey(key.id, failure.detail)
+                            logFailure(campaignId, sessionId, turnId, taskRole, key, estimatedPromptTokens, latency, "HTTP_ERROR", failure.detail)
+                            break
+                        }
+                        is ProviderFailure.ContextTooLarge -> {
+                            lastError = failure.detail
+                            logFailure(campaignId, sessionId, turnId, taskRole, key, estimatedPromptTokens, latency, "HTTP_ERROR", failure.detail)
+                            if (!contextShrinkAttempted) {
+                                contextShrinkAttempted = true
+                                shrinkFactor = 0.60
+                                continue
+                            }
+                            warnings += "${key.label}: ${failure.detail}"
+                            break
+                        }
+                        is ProviderFailure.ContentBlocked -> {
+                            lastError = failure.detail
+                            warnings += "${key.label}: bloqueio de conteúdo, tentando próximo provedor."
+                            logFailure(campaignId, sessionId, turnId, taskRole, key, estimatedPromptTokens, latency, "CONTENT_BLOCK", failure.detail)
+                            break
+                        }
+                        is ProviderFailure.Transient -> {
+                            lastError = failure.detail
+                            logFailure(campaignId, sessionId, turnId, taskRole, key, estimatedPromptTokens, latency, if (failure.isTimeout) "TIMEOUT" else "HTTP_ERROR", failure.detail)
+                            if (transientRetries < 1) {
+                                transientRetries++
+                                if (useStream) fallbackToNonStream = true
+                                if (retryDelayMs > 0L) delay(retryDelayMs)
+                                continue
+                            }
+                            tripTransientFailure(key, clockMs())
+                            warnings += "${key.label}: ${failure.detail}"
+                            break
+                        }
+                        is ProviderFailure.FatalClientError -> {
+                            lastError = failure.detail
+                            warnings += "${key.label}: ${failure.detail}"
+                            logFailure(campaignId, sessionId, turnId, taskRole, key, estimatedPromptTokens, latency, "HTTP_ERROR", failure.detail)
+                            break
+                        }
+                    }
+                }
+
+                // HTTP 2xx -> use pre-parsed SSE result or parse JSON body
+                val parsedBody = http.parsedBody ?: payloadCodec.parseResponse(key.providerType, http.rawBody)
+                when (val parsed = parsedBody) {
+                    is ParsedProviderBody.Success -> {
+                        val actualPrompt = if (parsed.promptTokens > 0) parsed.promptTokens else estimatedPromptTokens
+                        if (parsed.promptTokens > 0) {
+                            tokenEstimator.calibrate(promptCharCount, parsed.promptTokens)
+                        }
+                        val cost = CapabilityMatrix.estimateCostUsd(
+                            capabilities = capabilities,
+                            promptTokens = actualPrompt,
+                            completionTokens = parsed.completionTokens,
+                            cachedTokens = parsed.cachedTokens,
+                        )
+                        keyStore.resetHealth(key.id)
+                        keyStore.recordCallLog(
+                            RouterCallLogEntry(
+                                id = UUID.randomUUID().toString(),
+                                campaignId = campaignId,
+                                sessionId = sessionId,
+                                turnId = turnId,
+                                taskRole = taskRole,
+                                providerId = key.providerType.name,
+                                modelId = key.modelId,
+                                keyAlias = key.label,
+                                promptTokensEstimated = estimatedPromptTokens,
+                                promptTokensActual = actualPrompt,
+                                completionTokensActual = parsed.completionTokens,
+                                cachedTokensActual = parsed.cachedTokens,
+                                latencyMs = latency,
+                                estimatedCostUsd = cost,
+                                status = "SUCCESS",
+                                errorDetail = null,
+                                createdAtEpochMs = clockMs(),
+                            )
+                        )
+                        return RouterOutcome.Success(
+                            LlmResponse(
+                                text = parsed.text,
+                                providerId = key.providerType.name,
+                                providerType = key.providerType,
+                                modelId = key.modelId,
+                                keyAlias = key.label,
+                                promptTokens = actualPrompt,
+                                completionTokens = parsed.completionTokens,
+                                cachedTokens = parsed.cachedTokens,
+                                latencyMs = latency,
+                                estimatedCostUsd = cost,
+                            )
+                        )
+                    }
+                    is ParsedProviderBody.ContentBlocked -> {
+                        lastError = parsed.reason
+                        warnings += "${key.label}: ${parsed.reason}"
+                        logFailure(campaignId, sessionId, turnId, taskRole, key, estimatedPromptTokens, latency, "CONTENT_BLOCK", parsed.reason)
+                        break
+                    }
+                    is ParsedProviderBody.ParseError -> {
+                        lastError = parsed.reason
+                        warnings += "${key.label}: ${parsed.reason}"
+                        logFailure(campaignId, sessionId, turnId, taskRole, key, estimatedPromptTokens, latency, "PARSE_ERROR", parsed.reason)
+                        break
+                    }
+                }
+            }
+        }
+
+        return RouterOutcome.AllFailed(
+            warnings = warnings,
+            lastErrorPtBr = lastError,
+            shouldQueuePendingAction = true,
+        )
+    }
+
+    private suspend fun tripTransientFailure(key: RoutableProviderKey, nowMs: Long) {
+        val nextFailures = key.consecutiveFailures + 1
+        val cooldownMs = if (nextFailures >= 3) {
+            val shift = (nextFailures - 3).coerceIn(0, 4)
+            (60_000L * (1L shl shift)).coerceAtMost(900_000L)
+        } else {
+            10_000L
+        }
+        keyStore.markCooldown(key.id, nowMs + cooldownMs, nextFailures)
+    }
+
+    private suspend fun logFailure(
+        campaignId: String?,
+        sessionId: String?,
+        turnId: String?,
+        taskRole: TaskRole,
+        key: RoutableProviderKey,
+        estimatedTokens: Int,
+        latencyMs: Long,
+        status: String,
+        detail: String,
+    ) {
+        keyStore.recordCallLog(
+            RouterCallLogEntry(
+                id = UUID.randomUUID().toString(),
+                campaignId = campaignId,
+                sessionId = sessionId,
+                turnId = turnId,
+                taskRole = taskRole,
+                providerId = key.providerType.name,
+                modelId = key.modelId,
+                keyAlias = key.label,
+                promptTokensEstimated = estimatedTokens,
+                promptTokensActual = 0,
+                completionTokensActual = 0,
+                cachedTokensActual = 0,
+                latencyMs = latencyMs,
+                estimatedCostUsd = 0.0,
+                status = status,
+                errorDetail = detail.take(300),
+                createdAtEpochMs = clockMs(),
+            )
+        )
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/domain/llm/ProviderRouter.kt =====

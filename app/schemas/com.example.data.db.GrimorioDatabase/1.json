@@ -1,0 +1,448 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 1,
+    "identityHash": "2f6a69926d5f87485d7db8956247ff04",
+    "entities": [
+      {
+        "tableName": "campaign",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `genre_tone` TEXT NOT NULL, `setting_description` TEXT NOT NULL, `campaign_bible` TEXT NOT NULL, `style_guide` TEXT NOT NULL, `lethality_level` TEXT NOT NULL, `play_style` TEXT NOT NULL, `lines_and_veils_json` TEXT NOT NULL, `ai_companions_enabled` INTEGER NOT NULL, `ruleset_pack_id` TEXT NOT NULL, `enabled_rule_modules_json` TEXT NOT NULL, `current_location_id` TEXT, `current_location_name` TEXT NOT NULL, `world_time_minutes` INTEGER NOT NULL, `last_provider_id` TEXT, `last_model_id` TEXT, `session_zero_completed` INTEGER NOT NULL, `created_at_epoch_ms` INTEGER NOT NULL, `updated_at_epoch_ms` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+        "fields": [
+          { "fieldPath": "id", "columnName": "id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "title", "columnName": "title", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "genreTone", "columnName": "genre_tone", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "settingDescription", "columnName": "setting_description", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "campaignBible", "columnName": "campaign_bible", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "styleGuide", "columnName": "style_guide", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "lethalityLevel", "columnName": "lethality_level", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "playStyle", "columnName": "play_style", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "linesAndVeilsJson", "columnName": "lines_and_veils_json", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "aiCompanionsEnabled", "columnName": "ai_companions_enabled", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "rulesetPackId", "columnName": "ruleset_pack_id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "enabledRuleModulesJson", "columnName": "enabled_rule_modules_json", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "currentLocationId", "columnName": "current_location_id", "affinity": "TEXT" },
+          { "fieldPath": "currentLocationName", "columnName": "current_location_name", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "worldTimeMinutes", "columnName": "world_time_minutes", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "lastProviderId", "columnName": "last_provider_id", "affinity": "TEXT" },
+          { "fieldPath": "lastModelId", "columnName": "last_model_id", "affinity": "TEXT" },
+          { "fieldPath": "sessionZeroCompleted", "columnName": "session_zero_completed", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "createdAtEpochMs", "columnName": "created_at_epoch_ms", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "updatedAtEpochMs", "columnName": "updated_at_epoch_ms", "affinity": "INTEGER", "notNull": true }
+        ],
+        "primaryKey": { "autoGenerate": false, "columnNames": ["id"] }
+      },
+      {
+        "tableName": "session",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `campaign_id` TEXT NOT NULL, `session_number` INTEGER NOT NULL, `title` TEXT NOT NULL, `started_at_epoch_ms` INTEGER NOT NULL, `ended_at_epoch_ms` INTEGER, `recap_text` TEXT, `spending_cap_usd` REAL, `total_tokens` INTEGER NOT NULL, `estimated_cost_usd` REAL NOT NULL, PRIMARY KEY(`id`), FOREIGN KEY(`campaign_id`) REFERENCES `campaign`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          { "fieldPath": "id", "columnName": "id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "campaignId", "columnName": "campaign_id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "sessionNumber", "columnName": "session_number", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "title", "columnName": "title", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "startedAtEpochMs", "columnName": "started_at_epoch_ms", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "endedAtEpochMs", "columnName": "ended_at_epoch_ms", "affinity": "INTEGER" },
+          { "fieldPath": "recapText", "columnName": "recap_text", "affinity": "TEXT" },
+          { "fieldPath": "spendingCapUsd", "columnName": "spending_cap_usd", "affinity": "REAL" },
+          { "fieldPath": "totalTokens", "columnName": "total_tokens", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "estimatedCostUsd", "columnName": "estimated_cost_usd", "affinity": "REAL", "notNull": true }
+        ],
+        "primaryKey": { "autoGenerate": false, "columnNames": ["id"] },
+        "indices": [
+          { "name": "index_session_campaign_id", "unique": false, "columnNames": ["campaign_id"], "orders": [], "createSql": "CREATE INDEX IF NOT EXISTS `index_session_campaign_id` ON `${TABLE_NAME}` (`campaign_id`)" }
+        ],
+        "foreignKeys": [
+          { "table": "campaign", "onDelete": "CASCADE", "onUpdate": "NO ACTION", "columns": ["campaign_id"], "referencedColumns": ["id"] }
+        ]
+      },
+      {
+        "tableName": "turn",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `campaign_id` TEXT NOT NULL, `session_id` TEXT NOT NULL, `turn_index` INTEGER NOT NULL, `player_action` TEXT NOT NULL, `narration` TEXT NOT NULL, `structured_json` TEXT NOT NULL, `suggestions_json` TEXT NOT NULL, `provider_id` TEXT NOT NULL, `model_id` TEXT NOT NULL, `input_tokens` INTEGER NOT NULL, `output_tokens` INTEGER NOT NULL, `cached_tokens` INTEGER NOT NULL, `latency_ms` INTEGER NOT NULL, `is_rewound` INTEGER NOT NULL, `created_at_epoch_ms` INTEGER NOT NULL, PRIMARY KEY(`id`), FOREIGN KEY(`campaign_id`) REFERENCES `campaign`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE , FOREIGN KEY(`session_id`) REFERENCES `session`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          { "fieldPath": "id", "columnName": "id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "campaignId", "columnName": "campaign_id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "sessionId", "columnName": "session_id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "turnIndex", "columnName": "turn_index", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "playerAction", "columnName": "player_action", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "narration", "columnName": "narration", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "structuredJson", "columnName": "structured_json", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "suggestionsJson", "columnName": "suggestions_json", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "providerId", "columnName": "provider_id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "modelId", "columnName": "model_id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "inputTokens", "columnName": "input_tokens", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "outputTokens", "columnName": "output_tokens", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "cachedTokens", "columnName": "cached_tokens", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "latencyMs", "columnName": "latency_ms", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "isRewound", "columnName": "is_rewound", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "createdAtEpochMs", "columnName": "created_at_epoch_ms", "affinity": "INTEGER", "notNull": true }
+        ],
+        "primaryKey": { "autoGenerate": false, "columnNames": ["id"] },
+        "indices": [
+          { "name": "index_turn_campaign_id_turn_index", "unique": false, "columnNames": ["campaign_id", "turn_index"], "orders": [], "createSql": "CREATE INDEX IF NOT EXISTS `index_turn_campaign_id_turn_index` ON `${TABLE_NAME}` (`campaign_id`, `turn_index`)" },
+          { "name": "index_turn_session_id", "unique": false, "columnNames": ["session_id"], "orders": [], "createSql": "CREATE INDEX IF NOT EXISTS `index_turn_session_id` ON `${TABLE_NAME}` (`session_id`)" }
+        ],
+        "foreignKeys": [
+          { "table": "campaign", "onDelete": "CASCADE", "onUpdate": "NO ACTION", "columns": ["campaign_id"], "referencedColumns": ["id"] },
+          { "table": "session", "onDelete": "CASCADE", "onUpdate": "NO ACTION", "columns": ["session_id"], "referencedColumns": ["id"] }
+        ]
+      },
+      {
+        "tableName": "event",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `campaign_id` TEXT NOT NULL, `session_id` TEXT NOT NULL, `turn_id` TEXT NOT NULL, `turn_index` INTEGER NOT NULL, `event_type` TEXT NOT NULL, `payload_json` TEXT NOT NULL, `searchable_text` TEXT NOT NULL, `importance` INTEGER NOT NULL, `is_pinned` INTEGER NOT NULL, `created_at_epoch_ms` INTEGER NOT NULL, PRIMARY KEY(`id`), FOREIGN KEY(`campaign_id`) REFERENCES `campaign`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          { "fieldPath": "id", "columnName": "id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "campaignId", "columnName": "campaign_id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "sessionId", "columnName": "session_id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "turnId", "columnName": "turn_id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "turnIndex", "columnName": "turn_index", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "eventType", "columnName": "event_type", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "payloadJson", "columnName": "payload_json", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "searchableText", "columnName": "searchable_text", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "importance", "columnName": "importance", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "isPinned", "columnName": "is_pinned", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "createdAtEpochMs", "columnName": "created_at_epoch_ms", "affinity": "INTEGER", "notNull": true }
+        ],
+        "primaryKey": { "autoGenerate": false, "columnNames": ["id"] },
+        "indices": [
+          { "name": "index_event_campaign_id_turn_index", "unique": false, "columnNames": ["campaign_id", "turn_index"], "orders": [], "createSql": "CREATE INDEX IF NOT EXISTS `index_event_campaign_id_turn_index` ON `${TABLE_NAME}` (`campaign_id`, `turn_index`)" },
+          { "name": "index_event_turn_id", "unique": false, "columnNames": ["turn_id"], "orders": [], "createSql": "CREATE INDEX IF NOT EXISTS `index_event_turn_id` ON `${TABLE_NAME}` (`turn_id`)" }
+        ],
+        "foreignKeys": [
+          { "table": "campaign", "onDelete": "CASCADE", "onUpdate": "NO ACTION", "columns": ["campaign_id"], "referencedColumns": ["id"] }
+        ]
+      },
+      {
+        "tableName": "summary",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `campaign_id` TEXT NOT NULL, `session_id` TEXT, `tier` TEXT NOT NULL, `from_turn_index` INTEGER NOT NULL, `to_turn_index` INTEGER NOT NULL, `content` TEXT NOT NULL, `open_hooks_json` TEXT NOT NULL, `token_estimate` INTEGER NOT NULL, `created_at_epoch_ms` INTEGER NOT NULL, PRIMARY KEY(`id`), FOREIGN KEY(`campaign_id`) REFERENCES `campaign`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          { "fieldPath": "id", "columnName": "id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "campaignId", "columnName": "campaign_id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "sessionId", "columnName": "session_id", "affinity": "TEXT" },
+          { "fieldPath": "tier", "columnName": "tier", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "fromTurnIndex", "columnName": "from_turn_index", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "toTurnIndex", "columnName": "to_turn_index", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "content", "columnName": "content", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "openHooksJson", "columnName": "open_hooks_json", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "tokenEstimate", "columnName": "token_estimate", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "createdAtEpochMs", "columnName": "created_at_epoch_ms", "affinity": "INTEGER", "notNull": true }
+        ],
+        "primaryKey": { "autoGenerate": false, "columnNames": ["id"] },
+        "indices": [
+          { "name": "index_summary_campaign_id_tier", "unique": false, "columnNames": ["campaign_id", "tier"], "orders": [], "createSql": "CREATE INDEX IF NOT EXISTS `index_summary_campaign_id_tier` ON `${TABLE_NAME}` (`campaign_id`, `tier`)" },
+          { "name": "index_summary_session_id", "unique": false, "columnNames": ["session_id"], "orders": [], "createSql": "CREATE INDEX IF NOT EXISTS `index_summary_session_id` ON `${TABLE_NAME}` (`session_id`)" }
+        ],
+        "foreignKeys": [
+          { "table": "campaign", "onDelete": "CASCADE", "onUpdate": "NO ACTION", "columns": ["campaign_id"], "referencedColumns": ["id"] }
+        ]
+      },
+      {
+        "tableName": "entity",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `campaign_id` TEXT NOT NULL, `kind` TEXT NOT NULL, `name` TEXT NOT NULL, `aliases_json` TEXT NOT NULL, `tags_json` TEXT NOT NULL, `card_json` TEXT NOT NULL, `is_alive` INTEGER NOT NULL, `is_pinned` INTEGER NOT NULL, `importance` INTEGER NOT NULL, `last_seen_turn_index` INTEGER NOT NULL, `updated_at_epoch_ms` INTEGER NOT NULL, PRIMARY KEY(`id`), FOREIGN KEY(`campaign_id`) REFERENCES `campaign`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          { "fieldPath": "id", "columnName": "id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "campaignId", "columnName": "campaign_id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "kind", "columnName": "kind", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "name", "columnName": "name", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "aliasesJson", "columnName": "aliases_json", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "tagsJson", "columnName": "tags_json", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "cardJson", "columnName": "card_json", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "isAlive", "columnName": "is_alive", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "isPinned", "columnName": "is_pinned", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "importance", "columnName": "importance", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "lastSeenTurnIndex", "columnName": "last_seen_turn_index", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "updatedAtEpochMs", "columnName": "updated_at_epoch_ms", "affinity": "INTEGER", "notNull": true }
+        ],
+        "primaryKey": { "autoGenerate": false, "columnNames": ["id"] },
+        "indices": [
+          { "name": "index_entity_campaign_id_kind", "unique": false, "columnNames": ["campaign_id", "kind"], "orders": [], "createSql": "CREATE INDEX IF NOT EXISTS `index_entity_campaign_id_kind` ON `${TABLE_NAME}` (`campaign_id`, `kind`)" },
+          { "name": "index_entity_campaign_id_name", "unique": false, "columnNames": ["campaign_id", "name"], "orders": [], "createSql": "CREATE INDEX IF NOT EXISTS `index_entity_campaign_id_name` ON `${TABLE_NAME}` (`campaign_id`, `name`)" }
+        ],
+        "foreignKeys": [
+          { "table": "campaign", "onDelete": "CASCADE", "onUpdate": "NO ACTION", "columns": ["campaign_id"], "referencedColumns": ["id"] }
+        ]
+      },
+      {
+        "tableName": "fact",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `campaign_id` TEXT NOT NULL, `subject` TEXT NOT NULL, `predicate` TEXT NOT NULL, `object_value` TEXT NOT NULL, `importance` INTEGER NOT NULL, `visibility` TEXT NOT NULL, `known_by_json` TEXT NOT NULL, `status` TEXT NOT NULL, `supersedes_fact_id` TEXT, `supersede_reason` TEXT, `origin_turn_index` INTEGER NOT NULL, `created_at_epoch_ms` INTEGER NOT NULL, PRIMARY KEY(`id`), FOREIGN KEY(`campaign_id`) REFERENCES `campaign`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          { "fieldPath": "id", "columnName": "id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "campaignId", "columnName": "campaign_id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "subject", "columnName": "subject", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "predicate", "columnName": "predicate", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "objectValue", "columnName": "object_value", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "importance", "columnName": "importance", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "visibility", "columnName": "visibility", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "knownByJson", "columnName": "known_by_json", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "status", "columnName": "status", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "supersedesFactId", "columnName": "supersedes_fact_id", "affinity": "TEXT" },
+          { "fieldPath": "supersedeReason", "columnName": "supersede_reason", "affinity": "TEXT" },
+          { "fieldPath": "originTurnIndex", "columnName": "origin_turn_index", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "createdAtEpochMs", "columnName": "created_at_epoch_ms", "affinity": "INTEGER", "notNull": true }
+        ],
+        "primaryKey": { "autoGenerate": false, "columnNames": ["id"] },
+        "indices": [
+          { "name": "index_fact_campaign_id_status", "unique": false, "columnNames": ["campaign_id", "status"], "orders": [], "createSql": "CREATE INDEX IF NOT EXISTS `index_fact_campaign_id_status` ON `${TABLE_NAME}` (`campaign_id`, `status`)" },
+          { "name": "index_fact_campaign_id_visibility", "unique": false, "columnNames": ["campaign_id", "visibility"], "orders": [], "createSql": "CREATE INDEX IF NOT EXISTS `index_fact_campaign_id_visibility` ON `${TABLE_NAME}` (`campaign_id`, `visibility`)" }
+        ],
+        "foreignKeys": [
+          { "table": "campaign", "onDelete": "CASCADE", "onUpdate": "NO ACTION", "columns": ["campaign_id"], "referencedColumns": ["id"] }
+        ]
+      },
+      {
+        "tableName": "clock",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `campaign_id` TEXT NOT NULL, `title` TEXT NOT NULL, `description` TEXT NOT NULL, `faction_or_source` TEXT NOT NULL, `current_segments` INTEGER NOT NULL, `max_segments` INTEGER NOT NULL, `visibility` TEXT NOT NULL, `status` TEXT NOT NULL, `updated_at_epoch_ms` INTEGER NOT NULL, PRIMARY KEY(`id`), FOREIGN KEY(`campaign_id`) REFERENCES `campaign`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          { "fieldPath": "id", "columnName": "id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "campaignId", "columnName": "campaign_id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "title", "columnName": "title", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "description", "columnName": "description", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "factionOrSource", "columnName": "faction_or_source", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "currentSegments", "columnName": "current_segments", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "maxSegments", "columnName": "max_segments", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "visibility", "columnName": "visibility", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "status", "columnName": "status", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "updatedAtEpochMs", "columnName": "updated_at_epoch_ms", "affinity": "INTEGER", "notNull": true }
+        ],
+        "primaryKey": { "autoGenerate": false, "columnNames": ["id"] },
+        "indices": [
+          { "name": "index_clock_campaign_id_status", "unique": false, "columnNames": ["campaign_id", "status"], "orders": [], "createSql": "CREATE INDEX IF NOT EXISTS `index_clock_campaign_id_status` ON `${TABLE_NAME}` (`campaign_id`, `status`)" }
+        ],
+        "foreignKeys": [
+          { "table": "campaign", "onDelete": "CASCADE", "onUpdate": "NO ACTION", "columns": ["campaign_id"], "referencedColumns": ["id"] }
+        ]
+      },
+      {
+        "tableName": "relation",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `campaign_id` TEXT NOT NULL, `npc_entity_id` TEXT NOT NULL, `npc_name` TEXT NOT NULL, `attitude_score` INTEGER NOT NULL, `trust_notes` TEXT NOT NULL, `last_updated_turn_index` INTEGER NOT NULL, PRIMARY KEY(`id`), FOREIGN KEY(`campaign_id`) REFERENCES `campaign`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          { "fieldPath": "id", "columnName": "id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "campaignId", "columnName": "campaign_id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "npcEntityId", "columnName": "npc_entity_id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "npcName", "columnName": "npc_name", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "attitudeScore", "columnName": "attitude_score", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "trustNotes", "columnName": "trust_notes", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "lastUpdatedTurnIndex", "columnName": "last_updated_turn_index", "affinity": "INTEGER", "notNull": true }
+        ],
+        "primaryKey": { "autoGenerate": false, "columnNames": ["id"] },
+        "indices": [
+          { "name": "index_relation_campaign_id_npc_entity_id", "unique": true, "columnNames": ["campaign_id", "npc_entity_id"], "orders": [], "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_relation_campaign_id_npc_entity_id` ON `${TABLE_NAME}` (`campaign_id`, `npc_entity_id`)" }
+        ],
+        "foreignKeys": [
+          { "table": "campaign", "onDelete": "CASCADE", "onUpdate": "NO ACTION", "columns": ["campaign_id"], "referencedColumns": ["id"] }
+        ]
+      },
+      {
+        "tableName": "random_table",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `campaign_id` TEXT, `category` TEXT NOT NULL, `culture_or_biome` TEXT NOT NULL, `entries_json` TEXT NOT NULL, `recently_used_json` TEXT NOT NULL, PRIMARY KEY(`id`))",
+        "fields": [
+          { "fieldPath": "id", "columnName": "id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "campaignId", "columnName": "campaign_id", "affinity": "TEXT" },
+          { "fieldPath": "category", "columnName": "category", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "cultureOrBiome", "columnName": "culture_or_biome", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "entriesJson", "columnName": "entries_json", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "recentlyUsedJson", "columnName": "recently_used_json", "affinity": "TEXT", "notNull": true }
+        ],
+        "primaryKey": { "autoGenerate": false, "columnNames": ["id"] },
+        "indices": [
+          { "name": "index_random_table_campaign_id_category", "unique": false, "columnNames": ["campaign_id", "category"], "orders": [], "createSql": "CREATE INDEX IF NOT EXISTS `index_random_table_campaign_id_category` ON `${TABLE_NAME}` (`campaign_id`, `category`)" }
+        ]
+      },
+      {
+        "tableName": "player_note",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `campaign_id` TEXT NOT NULL, `title` TEXT NOT NULL, `content` TEXT NOT NULL, `is_pinned` INTEGER NOT NULL, `updated_at_epoch_ms` INTEGER NOT NULL, PRIMARY KEY(`id`), FOREIGN KEY(`campaign_id`) REFERENCES `campaign`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          { "fieldPath": "id", "columnName": "id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "campaignId", "columnName": "campaign_id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "title", "columnName": "title", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "content", "columnName": "content", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "isPinned", "columnName": "is_pinned", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "updatedAtEpochMs", "columnName": "updated_at_epoch_ms", "affinity": "INTEGER", "notNull": true }
+        ],
+        "primaryKey": { "autoGenerate": false, "columnNames": ["id"] },
+        "indices": [
+          { "name": "index_player_note_campaign_id", "unique": false, "columnNames": ["campaign_id"], "orders": [], "createSql": "CREATE INDEX IF NOT EXISTS `index_player_note_campaign_id` ON `${TABLE_NAME}` (`campaign_id`)" }
+        ],
+        "foreignKeys": [
+          { "table": "campaign", "onDelete": "CASCADE", "onUpdate": "NO ACTION", "columns": ["campaign_id"], "referencedColumns": ["id"] }
+        ]
+      },
+      {
+        "tableName": "character",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `campaign_id` TEXT NOT NULL, `name` TEXT NOT NULL, `is_player` INTEGER NOT NULL, `archetype_or_class` TEXT NOT NULL, `level` INTEGER NOT NULL, `hp_current` INTEGER NOT NULL, `hp_max` INTEGER NOT NULL, `defense_ac` INTEGER NOT NULL, `stress_current` INTEGER NOT NULL, `stress_max` INTEGER NOT NULL, `wounds_json` TEXT NOT NULL, `attributes_json` TEXT NOT NULL, `skills_json` TEXT NOT NULL, `conditions_json` TEXT NOT NULL, `gold` INTEGER NOT NULL, `max_carry_weight` REAL NOT NULL, `notes` TEXT NOT NULL, `updated_at_epoch_ms` INTEGER NOT NULL, PRIMARY KEY(`id`), FOREIGN KEY(`campaign_id`) REFERENCES `campaign`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          { "fieldPath": "id", "columnName": "id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "campaignId", "columnName": "campaign_id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "name", "columnName": "name", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "isPlayer", "columnName": "is_player", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "archetypeOrClass", "columnName": "archetype_or_class", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "level", "columnName": "level", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "hpCurrent", "columnName": "hp_current", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "hpMax", "columnName": "hp_max", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "defenseAc", "columnName": "defense_ac", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "stressCurrent", "columnName": "stress_current", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "stressMax", "columnName": "stress_max", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "woundsJson", "columnName": "wounds_json", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "attributesJson", "columnName": "attributes_json", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "skillsJson", "columnName": "skills_json", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "conditionsJson", "columnName": "conditions_json", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "gold", "columnName": "gold", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "maxCarryWeight", "columnName": "max_carry_weight", "affinity": "REAL", "notNull": true },
+          { "fieldPath": "notes", "columnName": "notes", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "updatedAtEpochMs", "columnName": "updated_at_epoch_ms", "affinity": "INTEGER", "notNull": true }
+        ],
+        "primaryKey": { "autoGenerate": false, "columnNames": ["id"] },
+        "indices": [
+          { "name": "index_character_campaign_id_is_player", "unique": false, "columnNames": ["campaign_id", "is_player"], "orders": [], "createSql": "CREATE INDEX IF NOT EXISTS `index_character_campaign_id_is_player` ON `${TABLE_NAME}` (`campaign_id`, `is_player`)" }
+        ],
+        "foreignKeys": [
+          { "table": "campaign", "onDelete": "CASCADE", "onUpdate": "NO ACTION", "columns": ["campaign_id"], "referencedColumns": ["id"] }
+        ]
+      },
+      {
+        "tableName": "inventory_item",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `campaign_id` TEXT NOT NULL, `owner_character_id` TEXT NOT NULL, `name` TEXT NOT NULL, `description` TEXT NOT NULL, `quantity` INTEGER NOT NULL, `unit_weight` REAL NOT NULL, `is_equipped` INTEGER NOT NULL, `tags_json` TEXT NOT NULL, `updated_at_epoch_ms` INTEGER NOT NULL, PRIMARY KEY(`id`), FOREIGN KEY(`campaign_id`) REFERENCES `campaign`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE , FOREIGN KEY(`owner_character_id`) REFERENCES `character`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          { "fieldPath": "id", "columnName": "id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "campaignId", "columnName": "campaign_id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "ownerCharacterId", "columnName": "owner_character_id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "name", "columnName": "name", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "description", "columnName": "description", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "quantity", "columnName": "quantity", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "unitWeight", "columnName": "unit_weight", "affinity": "REAL", "notNull": true },
+          { "fieldPath": "isEquipped", "columnName": "is_equipped", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "tagsJson", "columnName": "tags_json", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "updatedAtEpochMs", "columnName": "updated_at_epoch_ms", "affinity": "INTEGER", "notNull": true }
+        ],
+        "primaryKey": { "autoGenerate": false, "columnNames": ["id"] },
+        "indices": [
+          { "name": "index_inventory_item_campaign_id", "unique": false, "columnNames": ["campaign_id"], "orders": [], "createSql": "CREATE INDEX IF NOT EXISTS `index_inventory_item_campaign_id` ON `${TABLE_NAME}` (`campaign_id`)" },
+          { "name": "index_inventory_item_owner_character_id", "unique": false, "columnNames": ["owner_character_id"], "orders": [], "createSql": "CREATE INDEX IF NOT EXISTS `index_inventory_item_owner_character_id` ON `${TABLE_NAME}` (`owner_character_id`)" }
+        ],
+        "foreignKeys": [
+          { "table": "campaign", "onDelete": "CASCADE", "onUpdate": "NO ACTION", "columns": ["campaign_id"], "referencedColumns": ["id"] },
+          { "table": "character", "onDelete": "CASCADE", "onUpdate": "NO ACTION", "columns": ["owner_character_id"], "referencedColumns": ["id"] }
+        ]
+      },
+      {
+        "tableName": "roll_log",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `campaign_id` TEXT NOT NULL, `turn_id` TEXT, `turn_index` INTEGER NOT NULL, `request_id` TEXT NOT NULL, `kind` TEXT NOT NULL, `expression` TEXT NOT NULL, `individual_rolls_json` TEXT NOT NULL, `modifier` INTEGER NOT NULL, `total` INTEGER NOT NULL, `dc` INTEGER, `success` INTEGER, `advantage_mode` TEXT NOT NULL, `reason` TEXT NOT NULL, `created_at_epoch_ms` INTEGER NOT NULL, PRIMARY KEY(`id`), FOREIGN KEY(`campaign_id`) REFERENCES `campaign`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          { "fieldPath": "id", "columnName": "id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "campaignId", "columnName": "campaign_id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "turnId", "columnName": "turn_id", "affinity": "TEXT" },
+          { "fieldPath": "turnIndex", "columnName": "turn_index", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "requestId", "columnName": "request_id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "kind", "columnName": "kind", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "expression", "columnName": "expression", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "individualRollsJson", "columnName": "individual_rolls_json", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "modifier", "columnName": "modifier", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "total", "columnName": "total", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "dc", "columnName": "dc", "affinity": "INTEGER" },
+          { "fieldPath": "success", "columnName": "success", "affinity": "INTEGER" },
+          { "fieldPath": "advantageMode", "columnName": "advantage_mode", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "reason", "columnName": "reason", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "createdAtEpochMs", "columnName": "created_at_epoch_ms", "affinity": "INTEGER", "notNull": true }
+        ],
+        "primaryKey": { "autoGenerate": false, "columnNames": ["id"] },
+        "indices": [
+          { "name": "index_roll_log_campaign_id_turn_index", "unique": false, "columnNames": ["campaign_id", "turn_index"], "orders": [], "createSql": "CREATE INDEX IF NOT EXISTS `index_roll_log_campaign_id_turn_index` ON `${TABLE_NAME}` (`campaign_id`, `turn_index`)" },
+          { "name": "index_roll_log_turn_id", "unique": false, "columnNames": ["turn_id"], "orders": [], "createSql": "CREATE INDEX IF NOT EXISTS `index_roll_log_turn_id` ON `${TABLE_NAME}` (`turn_id`)" }
+        ],
+        "foreignKeys": [
+          { "table": "campaign", "onDelete": "CASCADE", "onUpdate": "NO ACTION", "columns": ["campaign_id"], "referencedColumns": ["id"] }
+        ]
+      },
+      {
+        "tableName": "combat_state",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `campaign_id` TEXT NOT NULL, `is_active` INTEGER NOT NULL, `round_number` INTEGER NOT NULL, `active_combatant_index` INTEGER NOT NULL, `combatants_json` TEXT NOT NULL, `updated_at_epoch_ms` INTEGER NOT NULL, PRIMARY KEY(`id`), FOREIGN KEY(`campaign_id`) REFERENCES `campaign`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          { "fieldPath": "id", "columnName": "id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "campaignId", "columnName": "campaign_id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "isActive", "columnName": "is_active", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "roundNumber", "columnName": "round_number", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "activeCombatantIndex", "columnName": "active_combatant_index", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "combatantsJson", "columnName": "combatants_json", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "updatedAtEpochMs", "columnName": "updated_at_epoch_ms", "affinity": "INTEGER", "notNull": true }
+        ],
+        "primaryKey": { "autoGenerate": false, "columnNames": ["id"] },
+        "indices": [
+          { "name": "index_combat_state_campaign_id", "unique": true, "columnNames": ["campaign_id"], "orders": [], "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_combat_state_campaign_id` ON `${TABLE_NAME}` (`campaign_id`)" }
+        ],
+        "foreignKeys": [
+          { "table": "campaign", "onDelete": "CASCADE", "onUpdate": "NO ACTION", "columns": ["campaign_id"], "referencedColumns": ["id"] }
+        ]
+      },
+      {
+        "tableName": "ruleset_pack",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `version` TEXT NOT NULL, `is_built_in` INTEGER NOT NULL, `json_content` TEXT NOT NULL, `created_at_epoch_ms` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+        "fields": [
+          { "fieldPath": "id", "columnName": "id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "name", "columnName": "name", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "version", "columnName": "version", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "isBuiltIn", "columnName": "is_built_in", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "jsonContent", "columnName": "json_content", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "createdAtEpochMs", "columnName": "created_at_epoch_ms", "affinity": "INTEGER", "notNull": true }
+        ],
+        "primaryKey": { "autoGenerate": false, "columnNames": ["id"] }
+      },
+      {
+        "tableName": "provider_key",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `provider_type` TEXT NOT NULL, `label` TEXT NOT NULL, `base_url` TEXT NOT NULL, `allow_local_http` INTEGER NOT NULL, `encrypted_api_key_b64` TEXT NOT NULL, `iv_b64` TEXT NOT NULL, `default_model_id` TEXT NOT NULL, `narration_priority` INTEGER NOT NULL, `maintenance_priority` INTEGER NOT NULL, `is_enabled` INTEGER NOT NULL, `disabled_reason` TEXT, `cooldown_until_epoch_ms` INTEGER NOT NULL, `consecutive_failures` INTEGER NOT NULL, `created_at_epoch_ms` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+        "fields": [
+          { "fieldPath": "id", "columnName": "id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "providerType", "columnName": "provider_type", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "label", "columnName": "label", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "baseUrl", "columnName": "base_url", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "allowLocalHttp", "columnName": "allow_local_http", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "encryptedApiKeyB64", "columnName": "encrypted_api_key_b64", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "ivB64", "columnName": "iv_b64", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "defaultModelId", "columnName": "default_model_id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "narrationPriority", "columnName": "narration_priority", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "maintenancePriority", "columnName": "maintenance_priority", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "isEnabled", "columnName": "is_enabled", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "disabledReason", "columnName": "disabled_reason", "affinity": "TEXT" },
+          { "fieldPath": "cooldownUntilEpochMs", "columnName": "cooldown_until_epoch_ms", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "consecutiveFailures", "columnName": "consecutive_failures", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "createdAtEpochMs", "columnName": "created_at_epoch_ms", "affinity": "INTEGER", "notNull": true }
+        ],
+        "primaryKey": { "autoGenerate": false, "columnNames": ["id"] },
+        "indices": [
+          { "name": "index_provider_key_provider_type", "unique": false, "columnNames": ["provider_type"], "orders": [], "createSql": "CREATE INDEX IF NOT EXISTS `index_provider_key_provider_type` ON `${TABLE_NAME}` (`provider_type`)" },
+          { "name": "index_provider_key_narration_priority", "unique": false, "columnNames": ["narration_priority"], "orders": [], "createSql": "CREATE INDEX IF NOT EXISTS `index_provider_key_narration_priority` ON `${TABLE_NAME}` (`narration_priority`)" },
+          { "name": "index_provider_key_maintenance_priority", "unique": false, "columnNames": ["maintenance_priority"], "orders": [], "createSql": "CREATE INDEX IF NOT EXISTS `index_provider_key_maintenance_priority` ON `${TABLE_NAME}` (`maintenance_priority`)" }
+        ]
+      },
+      {
+        "tableName": "llm_call_log",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `campaign_id` TEXT, `session_id` TEXT, `turn_id` TEXT, `task_role` TEXT NOT NULL, `provider_id` TEXT NOT NULL, `model_id` TEXT NOT NULL, `key_alias` TEXT NOT NULL, `prompt_tokens_estimated` INTEGER NOT NULL, `prompt_tokens_actual` INTEGER NOT NULL, `completion_tokens_actual` INTEGER NOT NULL, `cached_tokens_actual` INTEGER NOT NULL, `latency_ms` INTEGER NOT NULL, `estimated_cost_usd` REAL NOT NULL, `status` TEXT NOT NULL, `error_detail` TEXT, `created_at_epoch_ms` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+        "fields": [
+          { "fieldPath": "id", "columnName": "id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "campaignId", "columnName": "campaign_id", "affinity": "TEXT" },
+          { "fieldPath": "sessionId", "columnName": "session_id", "affinity": "TEXT" },
+          { "fieldPath": "turnId", "columnName": "turn_id", "affinity": "TEXT" },
+          { "fieldPath": "taskRole", "columnName": "task_role", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "providerId", "columnName": "provider_id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "modelId", "columnName": "model_id", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "keyAlias", "columnName": "key_alias", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "promptTokensEstimated", "columnName": "prompt_tokens_estimated", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "promptTokensActual", "columnName": "prompt_tokens_actual", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "completionTokensActual", "columnName": "completion_tokens_actual", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "cachedTokensActual", "columnName": "cached_tokens_actual", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "latencyMs", "columnName": "latency_ms", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "estimatedCostUsd", "columnName": "estimated_cost_usd", "affinity": "REAL", "notNull": true },
+          { "fieldPath": "status", "columnName": "status", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "errorDetail", "columnName": "error_detail", "affinity": "TEXT" },
+          { "fieldPath": "createdAtEpochMs", "columnName": "created_at_epoch_ms", "affinity": "INTEGER", "notNull": true }
+        ],
+        "primaryKey": { "autoGenerate": false, "columnNames": ["id"] },
+        "indices": [
+          { "name": "index_llm_call_log_campaign_id_created_at_epoch_ms", "unique": false, "columnNames": ["campaign_id", "created_at_epoch_ms"], "orders": [], "createSql": "CREATE INDEX IF NOT EXISTS `index_llm_call_log_campaign_id_created_at_epoch_ms` ON `${TABLE_NAME}` (`campaign_id`, `created_at_epoch_ms`)" },
+          { "name": "index_llm_call_log_session_id", "unique": false, "columnNames": ["session_id"], "orders": [], "createSql": "CREATE INDEX IF NOT EXISTS `index_llm_call_log_session_id` ON `${TABLE_NAME}` (`session_id`)" }
+        ]
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '2f6a69926d5f87485d7db8956247ff04')"
+    ]
+  }
+}

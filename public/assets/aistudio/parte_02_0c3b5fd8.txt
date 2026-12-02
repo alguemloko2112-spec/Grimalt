@@ -1,0 +1,2274 @@
+[PARTE 2 DE 10 - projeto Grimorio]
+
+===== FILE: app/src/androidTest/java/com/example/ExampleInstrumentedTest.kt =====
+package com.example
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * Instrumented test, which will execute on an Android device.
+ *
+ * See [testing documentation](http://d.android.com/tools/testing).
+ */
+@RunWith(AndroidJUnit4::class)
+class ExampleInstrumentedTest {
+  @Test
+  fun useAppContext() {
+    // Context of the app under test.
+    val appContext = InstrumentationRegistry.getInstrumentation().targetContext
+    assertEquals(BuildConfig.APPLICATION_ID, appContext.packageName)
+  }
+}
+
+===== END FILE: app/src/androidTest/java/com/example/ExampleInstrumentedTest.kt =====
+
+
+===== FILE: app/src/main/AndroidManifest.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <application
+        android:name=".GrimorioApplication"
+        android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.GrimorioIA">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:theme="@style/Theme.GrimorioIA"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+
+</manifest>
+
+===== END FILE: app/src/main/AndroidManifest.xml =====
+
+
+===== FILE: app/src/main/java/com/example/GrimorioApplication.kt =====
+package com.example
+
+import android.app.Application
+import com.example.di.AppContainer
+
+class GrimorioApplication : Application() {
+    lateinit var container: AppContainer
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        container = AppContainer(this)
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/GrimorioApplication.kt =====
+
+
+===== FILE: app/src/main/java/com/example/MainActivity.kt =====
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.prefs.UserPreferences
+import com.example.ui.GrimorioApp
+import com.example.ui.GrimorioViewModel
+import com.example.ui.theme.GrimorioTheme
+
+class MainActivity : ComponentActivity() {
+    private var activeViewModel: GrimorioViewModel? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val app = application as GrimorioApplication
+        val factory = GrimorioViewModel.Factory(app.container)
+
+        setContent {
+            val prefs by app.container.preferencesDataStore.preferences.collectAsStateWithLifecycle(
+                initialValue = UserPreferences()
+            )
+            val vm: GrimorioViewModel = viewModel(factory = factory)
+            activeViewModel = vm
+            GrimorioTheme(
+                highContrast = prefs.highContrast,
+                fontScaleMultiplier = prefs.fontScaleMultiplier,
+            ) {
+                GrimorioApp(viewModel = vm)
+            }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        activeViewModel?.runAutoBackupQuietly()
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/MainActivity.kt =====
+
+
+===== FILE: app/src/main/java/com/example/data/backup/CampaignBackupManager.kt =====
+package com.example.data.backup
+
+import android.content.Context
+import androidx.room.withTransaction
+import com.example.data.db.GrimorioDatabase
+import com.example.data.db.entities.CampaignEntity
+import com.example.data.db.entities.CharacterEntity
+import com.example.data.db.entities.ClockEntity
+import com.example.data.db.entities.CombatStateEntity
+import com.example.data.db.entities.EventEntity
+import com.example.data.db.entities.FactEntity
+import com.example.data.db.entities.GameEntityRecord
+import com.example.data.db.entities.InventoryItemEntity
+import com.example.data.db.entities.PlayerNoteEntity
+import com.example.data.db.entities.RandomTableEntity
+import com.example.data.db.entities.RelationEntity
+import com.example.data.db.entities.RollLogEntity
+import com.example.data.db.entities.RulesetPackEntity
+import com.example.data.db.entities.SessionEntity
+import com.example.data.db.entities.SummaryEntity
+import com.example.data.db.entities.TurnEntity
+import com.example.domain.facts.FactVisibility
+import com.squareup.moshi.JsonClass
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+
+@JsonClass(generateAdapter = true)
+data class CampaignBackupBundle(
+    val schemaVersion: Int = 1,
+    val exportedAtEpochMs: Long,
+    val campaign: CampaignEntity,
+    val sessions: List<SessionEntity>,
+    val turns: List<TurnEntity>,
+    val events: List<EventEntity>,
+    val summaries: List<SummaryEntity>,
+    val characters: List<CharacterEntity>,
+    val inventory: List<InventoryItemEntity>,
+    val rollLogs: List<RollLogEntity>,
+    val combatState: CombatStateEntity?,
+    val entities: List<GameEntityRecord>,
+    val facts: List<FactEntity>,
+    val clocks: List<ClockEntity>,
+    val relations: List<RelationEntity>,
+    val playerNotes: List<PlayerNoteEntity>,
+    val randomTables: List<RandomTableEntity>,
+    val rulesetPack: RulesetPackEntity?,
+)
+
+data class CampaignImportSummary(
+    val campaignId: String,
+    val title: String,
+    val turnsImported: Int,
+    val clonedWithNewId: Boolean,
+)
+
+data class SessionCloseSummary(
+    val closedSessionNumber: Int,
+    val nextSessionNumber: Int,
+    val totalTurns: Int,
+    val backupFileName: String?,
+    val recapText: String,
+)
+
+class CampaignBackupManager(
+    private val context: Context,
+    private val db: GrimorioDatabase,
+    private val moshi: Moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build(),
+) {
+    private val bundleAdapter = moshi.adapter(CampaignBackupBundle::class.java).indent("  ")
+    private val intListAdapter = moshi.adapter<List<Int>>(
+        Types.newParameterizedType(List::class.java, Int::class.javaObjectType)
+    )
+
+    suspend fun exportCampaignJson(campaignId: String): Result<String> {
+        val campaign = db.campaignDao().getCampaign(campaignId)
+            ?: return Result.failure(IllegalStateException("Campanha não encontrada para exportação."))
+
+        val bundle = CampaignBackupBundle(
+            schemaVersion = 1,
+            exportedAtEpochMs = System.currentTimeMillis(),
+            campaign = campaign,
+            sessions = db.campaignDao().getSessionsForCampaign(campaignId),
+            turns = db.campaignDao().getAllTurnsForCampaign(campaignId),
+            events = db.campaignDao().getAllEventsForCampaign(campaignId),
+            summaries = db.campaignDao().getAllSummariesForCampaign(campaignId),
+            characters = db.characterDao().getCharacters(campaignId),
+            inventory = db.characterDao().getAllInventoryForCampaign(campaignId),
+            rollLogs = db.characterDao().getAllRollLogsForCampaign(campaignId),
+            combatState = db.characterDao().getCombatState(campaignId),
+            entities = db.worldDao().getEntities(campaignId),
+            facts = db.worldDao().getAllFactsForCampaign(campaignId),
+            clocks = db.worldDao().getAllClocksForCampaign(campaignId),
+            relations = db.worldDao().getRelations(campaignId),
+            playerNotes = db.worldDao().getAllPlayerNotesForCampaign(campaignId),
+            randomTables = db.worldDao().getRandomTables(campaignId).filter { it.campaignId == campaignId },
+            rulesetPack = db.characterDao().getRulesetPack(campaign.rulesetPackId),
+        )
+        return Result.success(bundleAdapter.toJson(bundle))
+    }
+
+    suspend fun importCampaignJson(jsonText: String): Result<CampaignImportSummary> {
+        if (jsonText.isBlank()) {
+            return Result.failure(IllegalArgumentException("O arquivo de backup está vazio."))
+        }
+        val parsed = try {
+            bundleAdapter.fromJson(jsonText)
+        } catch (t: Throwable) {
+            return Result.failure(IllegalArgumentException("Backup JSON inválido: ${t.message}"))
+        } ?: return Result.failure(IllegalArgumentException("Não foi possível ler o backup."))
+
+        if (parsed.schemaVersion != 1 || parsed.campaign.title.isBlank()) {
+            return Result.failure(IllegalArgumentException("Formato de backup incompatível (versão ${parsed.schemaVersion})."))
+        }
+
+        val existing = db.campaignDao().getCampaign(parsed.campaign.id)
+        val shouldClone = existing != null
+        val newCampaignId = if (shouldClone) UUID.randomUUID().toString() else parsed.campaign.id
+
+        val sessionIdMap = parsed.sessions.associate {
+            it.id to if (shouldClone) UUID.randomUUID().toString() else it.id
+        }
+        val turnIdMap = parsed.turns.associate {
+            it.id to if (shouldClone) UUID.randomUUID().toString() else it.id
+        }
+        val charIdMap = parsed.characters.associate {
+            it.id to if (shouldClone) UUID.randomUUID().toString() else it.id
+        }
+        val entityIdMap = parsed.entities.associate {
+            it.id to if (shouldClone) UUID.randomUUID().toString() else it.id
+        }
+        val factIdMap = parsed.facts.associate {
+            it.id to if (shouldClone) UUID.randomUUID().toString() else it.id
+        }
+
+        val targetCampaign = if (shouldClone) {
+            parsed.campaign.copy(
+                id = newCampaignId,
+                title = "${parsed.campaign.title} (Importada)",
+                currentLocationId = parsed.campaign.currentLocationId?.let { entityIdMap[it] ?: it },
+                updatedAtEpochMs = System.currentTimeMillis(),
+            )
+        } else {
+            parsed.campaign
+        }
+
+        db.withTransaction {
+            parsed.rulesetPack?.let { pack ->
+                if (db.characterDao().getRulesetPack(pack.id) == null) {
+                    db.characterDao().upsertRulesetPack(pack)
+                }
+            }
+            db.campaignDao().upsertCampaign(targetCampaign)
+
+            parsed.sessions.forEach { s ->
+                db.campaignDao().upsertSession(
+                    s.copy(
+                        id = sessionIdMap[s.id] ?: s.id,
+                        campaignId = newCampaignId,
+                    )
+                )
+            }
+
+            parsed.turns.forEach { t ->
+                db.campaignDao().insertTurn(
+                    t.copy(
+                        id = turnIdMap[t.id] ?: t.id,
+                        campaignId = newCampaignId,
+                        sessionId = sessionIdMap[t.sessionId] ?: t.sessionId,
+                    )
+                )
+            }
+
+            if (parsed.events.isNotEmpty()) {
+                db.campaignDao().insertEvents(
+                    parsed.events.map { e ->
+                        e.copy(
+                            id = if (shouldClone) UUID.randomUUID().toString() else e.id,
+                            campaignId = newCampaignId,
+                            sessionId = sessionIdMap[e.sessionId] ?: e.sessionId,
+                            turnId = turnIdMap[e.turnId] ?: e.turnId,
+                        )
+                    }
+                )
+            }
+
+            parsed.summaries.forEach { sum ->
+                db.campaignDao().insertSummary(
+                    sum.copy(
+                        id = if (shouldClone) UUID.randomUUID().toString() else sum.id,
+                        campaignId = newCampaignId,
+                        sessionId = sum.sessionId?.let { sessionIdMap[it] ?: it },
+                    )
+                )
+            }
+
+            parsed.characters.forEach { ch ->
+                db.characterDao().upsertCharacter(
+                    ch.copy(
+                        id = charIdMap[ch.id] ?: ch.id,
+                        campaignId = newCampaignId,
+                    )
+                )
+            }
+
+            parsed.inventory.forEach { item ->
+                db.characterDao().upsertInventoryItem(
+                    item.copy(
+                        id = if (shouldClone) UUID.randomUUID().toString() else item.id,
+                        campaignId = newCampaignId,
+                        ownerCharacterId = charIdMap[item.ownerCharacterId] ?: item.ownerCharacterId,
+                    )
+                )
+            }
+
+            if (parsed.rollLogs.isNotEmpty()) {
+                db.characterDao().insertRollLogs(
+                    parsed.rollLogs.map { log ->
+                        log.copy(
+                            id = if (shouldClone) UUID.randomUUID().toString() else log.id,
+                            campaignId = newCampaignId,
+                            turnId = log.turnId?.let { turnIdMap[it] ?: it },
+                        )
+                    }
+                )
+            }
+
+            parsed.combatState?.let { combat ->
+                db.characterDao().upsertCombatState(
+                    combat.copy(
+                        id = if (shouldClone) "combat-$newCampaignId" else combat.id,
+                        campaignId = newCampaignId,
+                    )
+                )
+            }
+
+            parsed.entities.forEach { ent ->
+                db.worldDao().upsertEntity(
+                    ent.copy(
+                        id = entityIdMap[ent.id] ?: ent.id,
+                        campaignId = newCampaignId,
+                    )
+                )
+            }
+
+            if (parsed.facts.isNotEmpty()) {
+                db.worldDao().upsertFacts(
+                    parsed.facts.map { f ->
+                        f.copy(
+                            id = factIdMap[f.id] ?: f.id,
+                            campaignId = newCampaignId,
+                            supersedesFactId = f.supersedesFactId?.let { factIdMap[it] ?: it },
+                        )
+                    }
+                )
+            }
+
+            parsed.clocks.forEach { c ->
+                db.worldDao().upsertClock(
+                    c.copy(
+                        id = if (shouldClone) UUID.randomUUID().toString() else c.id,
+                        campaignId = newCampaignId,
+                    )
+                )
+            }
+
+            parsed.relations.forEach { r ->
+                db.worldDao().upsertRelation(
+                    r.copy(
+                        id = if (shouldClone) UUID.randomUUID().toString() else r.id,
+                        campaignId = newCampaignId,
+                        npcEntityId = entityIdMap[r.npcEntityId] ?: r.npcEntityId,
+                    )
+                )
+            }
+
+            parsed.playerNotes.forEach { n ->
+                db.worldDao().upsertPlayerNote(
+                    n.copy(
+                        id = if (shouldClone) UUID.randomUUID().toString() else n.id,
+                        campaignId = newCampaignId,
+                    )
+                )
+            }
+
+            parsed.randomTables.forEach { rt ->
+                db.worldDao().upsertRandomTable(
+                    rt.copy(
+                        id = if (shouldClone) UUID.randomUUID().toString() else rt.id,
+                        campaignId = newCampaignId,
+                    )
+                )
+            }
+        }
+
+        return Result.success(
+            CampaignImportSummary(
+                campaignId = newCampaignId,
+                title = targetCampaign.title,
+                turnsImported = parsed.turns.count { !it.isRewound },
+                clonedWithNewId = shouldClone,
+            )
+        )
+    }
+
+    suspend fun exportCampaignMarkdown(campaignId: String): Result<String> {
+        val campaign = db.campaignDao().getCampaign(campaignId)
+            ?: return Result.failure(IllegalStateException("Campanha não encontrada."))
+        val turns = db.campaignDao().getAllTurnsForCampaign(campaignId).filter { !it.isRewound }
+        val chars = db.characterDao().getCharacters(campaignId)
+        val player = chars.firstOrNull { it.isPlayer }
+        val inventory = db.characterDao().getAllInventoryForCampaign(campaignId)
+        val rollLogs = db.characterDao().getAllRollLogsForCampaign(campaignId)
+        val knownFacts = db.worldDao().getAllFactsForCampaign(campaignId)
+            .filter { it.status == "ACTIVE" && it.visibility == FactVisibility.PLAYER_KNOWN.name }
+        val visibleClocks = db.worldDao().getAllClocksForCampaign(campaignId)
+            .filter { !it.visibility.equals(FactVisibility.DM_ONLY.name, ignoreCase = true) }
+        val notes = db.worldDao().getAllPlayerNotesForCampaign(campaignId)
+
+        val dateStr = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale("pt", "BR")).format(Date())
+        var crit20Count = 0
+        var crit1Count = 0
+        rollLogs.forEach { log ->
+            val faces = try { intListAdapter.fromJson(log.individualRollsJson).orEmpty() } catch (_: Throwable) { emptyList() }
+            if (faces.firstOrNull() == 20) crit20Count++
+            if (faces.firstOrNull() == 1) crit1Count++
+        }
+
+        val md = buildString {
+            appendLine("# ${campaign.title}")
+            appendLine("*Exportado pelo Grimório IA em $dateStr*")
+            appendLine()
+            appendLine("- **Gênero / Tom:** ${campaign.genreTone}")
+            appendLine("- **Local Atual:** ${campaign.currentLocationName}")
+            if (campaign.settingDescription.isNotBlank()) {
+                appendLine("- **Premissa:** ${campaign.settingDescription}")
+            }
+            appendLine()
+
+            if (player != null) {
+                appendLine("## Ficha — ${player.name} (${player.archetypeOrClass}, Nível ${player.level})")
+                appendLine("- **PV:** ${player.hpCurrent}/${player.hpMax} | **CA:** ${player.defenseAc} | **Estresse:** ${player.stressCurrent}/${player.stressMax} | **Ouro:** ${player.gold}")
+                if (inventory.isNotEmpty()) {
+                    appendLine("- **Inventário:** ${inventory.joinToString(", ") { "${it.name} (x${it.quantity})" }}")
+                }
+                appendLine()
+            }
+
+            if (visibleClocks.isNotEmpty()) {
+                appendLine("## Relógios de Progresso")
+                visibleClocks.forEach { c ->
+                    appendLine("- **${c.title}** (${c.factionOrSource}): ${c.currentSegments}/${c.maxSegments} [${c.status}]")
+                }
+                appendLine()
+            }
+
+            if (knownFacts.isNotEmpty()) {
+                appendLine("## Diário — Fatos Conhecidos")
+                knownFacts.forEach { f ->
+                    appendLine("- **${f.subject}** (${f.predicate}): ${f.objectValue} *(Turno ${f.originTurnIndex})*")
+                }
+                appendLine()
+            }
+
+            if (notes.isNotEmpty()) {
+                appendLine("## Anotações do Jogador")
+                notes.forEach { n ->
+                    appendLine("### ${n.title}")
+                    appendLine(n.content)
+                    appendLine()
+                }
+            }
+
+            appendLine("## Crônica da Aventura")
+            appendLine()
+            turns.forEach { t ->
+                appendLine("### Turno ${t.turnIndex}")
+                appendLine("> **Você:** ${t.playerAction}")
+                appendLine()
+                appendLine(t.narration)
+                appendLine()
+            }
+
+            appendLine("---")
+            appendLine("**Estatísticas da Crônica:** ${turns.size} turnos ativos • ${rollLogs.size} rolagens registradas • $crit20Count críticos (20) • $crit1Count falhas críticas (1)")
+        }
+
+        return Result.success(md)
+    }
+
+    suspend fun saveAutoBackupToAppStorage(campaignId: String): Result<String> {
+        val json = exportCampaignJson(campaignId).getOrElse { return Result.failure(it) }
+        val backupDir = File(context.filesDir, "backups").apply { mkdirs() }
+        val safePrefix = campaignId.take(12)
+        val fileName = "auto_backup_${safePrefix}_${System.currentTimeMillis()}.json"
+        File(backupDir, fileName).writeText(json, Charsets.UTF_8)
+
+        // Retain only the 5 latest backups per campaign
+        backupDir.listFiles { f -> f.isFile && f.name.startsWith("auto_backup_${safePrefix}_") }
+            ?.sortedByDescending { it.lastModified() }
+            ?.drop(5)
+            ?.forEach { it.delete() }
+
+        return Result.success(fileName)
+    }
+
+    suspend fun closeSessionAndBackup(
+        campaignId: String,
+        recapText: String,
+    ): Result<SessionCloseSummary> {
+        val campaign = db.campaignDao().getCampaign(campaignId)
+            ?: return Result.failure(IllegalStateException("Campanha não encontrada."))
+        val activeSession = db.campaignDao().getActiveSession(campaignId)
+        val closedNumber = activeSession?.sessionNumber ?: 1
+        val nextNumber = closedNumber + 1
+        val now = System.currentTimeMillis()
+        val activeTurns = db.campaignDao().getAllTurnsForCampaign(campaignId).count { !it.isRewound }
+
+        db.withTransaction {
+            if (activeSession != null) {
+                db.campaignDao().upsertSession(
+                    activeSession.copy(
+                        endedAtEpochMs = now,
+                        recapText = recapText,
+                    )
+                )
+            }
+            db.campaignDao().upsertSession(
+                SessionEntity(
+                    id = UUID.randomUUID().toString(),
+                    campaignId = campaignId,
+                    sessionNumber = nextNumber,
+                    title = "Sessão $nextNumber",
+                    startedAtEpochMs = now + 1L,
+                    endedAtEpochMs = null,
+                    recapText = null,
+                    spendingCapUsd = activeSession?.spendingCapUsd,
+                    totalTokens = 0L,
+                    estimatedCostUsd = 0.0,
+                )
+            )
+            db.campaignDao().updateCampaign(campaign.copy(updatedAtEpochMs = now))
+        }
+
+        val backupFileName = saveAutoBackupToAppStorage(campaignId).getOrNull()
+        return Result.success(
+            SessionCloseSummary(
+                closedSessionNumber = closedNumber,
+                nextSessionNumber = nextNumber,
+                totalTurns = activeTurns,
+                backupFileName = backupFileName,
+                recapText = recapText,
+            )
+        )
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/data/backup/CampaignBackupManager.kt =====
+
+
+===== FILE: app/src/main/java/com/example/data/db/Fts5SchemaInitializer.kt =====
+package com.example.data.db
+
+import androidx.sqlite.db.SupportSQLiteDatabase
+
+enum class FtsEngine {
+    FTS5,
+    FTS4,
+    NONE,
+}
+
+data class FtsInitStatus(
+    val engine: FtsEngine,
+    val fts5Error: String? = null,
+)
+
+object Fts5SchemaInitializer {
+
+    @Volatile
+    var lastStatus: FtsInitStatus = FtsInitStatus(FtsEngine.NONE)
+        private set
+
+    fun ensureFtsTablesAndTriggers(db: SupportSQLiteDatabase): FtsInitStatus {
+        val fts5Attempt = tryInitFts5(db)
+        if (fts5Attempt == null) {
+            lastStatus = FtsInitStatus(FtsEngine.FTS5)
+            return lastStatus
+        }
+        val fts4Ok = tryInitFts4Fallback(db)
+        lastStatus = if (fts4Ok) {
+            FtsInitStatus(FtsEngine.FTS4, fts5Error = fts5Attempt)
+        } else {
+            FtsInitStatus(FtsEngine.NONE, fts5Error = fts5Attempt)
+        }
+        return lastStatus
+    }
+
+    private fun tryInitFts5(db: SupportSQLiteDatabase): String? {
+        return try {
+            db.execSQL(
+                """
+                CREATE VIRTUAL TABLE IF NOT EXISTS entity_fts USING fts5(
+                    record_id UNINDEXED,
+                    campaign_id UNINDEXED,
+                    name,
+                    aliases_json,
+                    tags_json,
+                    card_json,
+                    tokenize='unicode61'
+                )
+                """.trimIndent()
+            )
+            createEntityTriggers(db)
+
+            db.execSQL(
+                """
+                CREATE VIRTUAL TABLE IF NOT EXISTS event_fts USING fts5(
+                    record_id UNINDEXED,
+                    campaign_id UNINDEXED,
+                    event_type UNINDEXED,
+                    searchable_text,
+                    tokenize='unicode61'
+                )
+                """.trimIndent()
+            )
+            createEventTriggers(db)
+            null
+        } catch (t: Throwable) {
+            t.message ?: t::class.java.simpleName
+        }
+    }
+
+    private fun tryInitFts4Fallback(db: SupportSQLiteDatabase): Boolean {
+        return try {
+            db.execSQL(
+                """
+                CREATE VIRTUAL TABLE IF NOT EXISTS entity_fts USING fts4(
+                    record_id,
+                    campaign_id,
+                    name,
+                    aliases_json,
+                    tags_json,
+                    card_json,
+                    tokenize=unicode61
+                )
+                """.trimIndent()
+            )
+            createEntityTriggers(db)
+
+            db.execSQL(
+                """
+                CREATE VIRTUAL TABLE IF NOT EXISTS event_fts USING fts4(
+                    record_id,
+                    campaign_id,
+                    event_type,
+                    searchable_text,
+                    tokenize=unicode61
+                )
+                """.trimIndent()
+            )
+            createEventTriggers(db)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun createEntityTriggers(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TRIGGER IF NOT EXISTS entity_ai AFTER INSERT ON entity BEGIN
+                INSERT INTO entity_fts(record_id, campaign_id, name, aliases_json, tags_json, card_json)
+                VALUES (new.id, new.campaign_id, new.name, new.aliases_json, new.tags_json, new.card_json);
+            END
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TRIGGER IF NOT EXISTS entity_ad AFTER DELETE ON entity BEGIN
+                DELETE FROM entity_fts WHERE record_id = old.id;
+            END
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TRIGGER IF NOT EXISTS entity_au AFTER UPDATE ON entity BEGIN
+                DELETE FROM entity_fts WHERE record_id = old.id;
+                INSERT INTO entity_fts(record_id, campaign_id, name, aliases_json, tags_json, card_json)
+                VALUES (new.id, new.campaign_id, new.name, new.aliases_json, new.tags_json, new.card_json);
+            END
+            """.trimIndent()
+        )
+    }
+
+    private fun createEventTriggers(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TRIGGER IF NOT EXISTS event_ai AFTER INSERT ON event BEGIN
+                INSERT INTO event_fts(record_id, campaign_id, event_type, searchable_text)
+                VALUES (new.id, new.campaign_id, new.event_type, new.searchable_text);
+            END
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TRIGGER IF NOT EXISTS event_ad AFTER DELETE ON event BEGIN
+                DELETE FROM event_fts WHERE record_id = old.id;
+            END
+            """.trimIndent()
+        )
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/data/db/Fts5SchemaInitializer.kt =====
+
+
+===== FILE: app/src/main/java/com/example/data/db/GrimorioDatabase.kt =====
+package com.example.data.db
+
+import android.content.Context
+import androidx.room.Database
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.sqlite.db.SupportSQLiteDatabase
+import com.example.data.db.dao.CampaignDao
+import com.example.data.db.dao.CharacterDao
+import com.example.data.db.dao.ProviderDao
+import com.example.data.db.dao.WorldDao
+import com.example.data.db.entities.CampaignEntity
+import com.example.data.db.entities.CharacterEntity
+import com.example.data.db.entities.ClockEntity
+import com.example.data.db.entities.CombatStateEntity
+import com.example.data.db.entities.EventEntity
+import com.example.data.db.entities.FactEntity
+import com.example.data.db.entities.GameEntityRecord
+import com.example.data.db.entities.InventoryItemEntity
+import com.example.data.db.entities.LlmCallLogEntity
+import com.example.data.db.entities.PlayerNoteEntity
+import com.example.data.db.entities.ProviderKeyEntity
+import com.example.data.db.entities.RandomTableEntity
+import com.example.data.db.entities.RelationEntity
+import com.example.data.db.entities.RollLogEntity
+import com.example.data.db.entities.RulesetPackEntity
+import com.example.data.db.entities.SessionEntity
+import com.example.data.db.entities.SummaryEntity
+import com.example.data.db.entities.TurnEntity
+
+@Database(
+    entities = [
+        CampaignEntity::class,
+        SessionEntity::class,
+        TurnEntity::class,
+        EventEntity::class,
+        SummaryEntity::class,
+        GameEntityRecord::class,
+        FactEntity::class,
+        ClockEntity::class,
+        RelationEntity::class,
+        RandomTableEntity::class,
+        PlayerNoteEntity::class,
+        CharacterEntity::class,
+        InventoryItemEntity::class,
+        RollLogEntity::class,
+        CombatStateEntity::class,
+        RulesetPackEntity::class,
+        ProviderKeyEntity::class,
+        LlmCallLogEntity::class,
+    ],
+    version = 1,
+    exportSchema = true,
+)
+abstract class GrimorioDatabase : RoomDatabase() {
+    abstract fun campaignDao(): CampaignDao
+    abstract fun worldDao(): WorldDao
+    abstract fun characterDao(): CharacterDao
+    abstract fun providerDao(): ProviderDao
+
+    companion object {
+        const val DATABASE_NAME = "grimorio.db"
+
+        fun create(context: Context): GrimorioDatabase {
+            return Room.databaseBuilder(
+                context.applicationContext,
+                GrimorioDatabase::class.java,
+                DATABASE_NAME,
+            )
+                .addMigrations(*GrimorioMigrations.ALL)
+                .addCallback(object : Callback() {
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        super.onCreate(db)
+                        Fts5SchemaInitializer.ensureFtsTablesAndTriggers(db)
+                    }
+
+                    override fun onOpen(db: SupportSQLiteDatabase) {
+                        super.onOpen(db)
+                        Fts5SchemaInitializer.ensureFtsTablesAndTriggers(db)
+                    }
+                })
+                .build()
+        }
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/data/db/GrimorioDatabase.kt =====
+
+
+===== FILE: app/src/main/java/com/example/data/db/Migrations.kt =====
+package com.example.data.db
+
+import androidx.room.migration.Migration
+
+object GrimorioMigrations {
+    // Non-destructive migration registry.
+    // All future schema changes append explicit Migration(old, new) objects here.
+    val ALL: Array<Migration> = emptyArray()
+}
+
+===== END FILE: app/src/main/java/com/example/data/db/Migrations.kt =====
+
+
+===== FILE: app/src/main/java/com/example/data/db/dao/CampaignDao.kt =====
+package com.example.data.db.dao
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Update
+import androidx.room.Upsert
+import com.example.data.db.entities.CampaignEntity
+import com.example.data.db.entities.EventEntity
+import com.example.data.db.entities.SessionEntity
+import com.example.data.db.entities.SummaryEntity
+import com.example.data.db.entities.TurnEntity
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface CampaignDao {
+    @Query("SELECT * FROM campaign ORDER BY updated_at_epoch_ms DESC")
+    fun observeCampaigns(): Flow<List<CampaignEntity>>
+
+    @Query("SELECT * FROM campaign WHERE id = :campaignId")
+    fun observeCampaign(campaignId: String): Flow<CampaignEntity?>
+
+    @Query("SELECT * FROM campaign WHERE id = :campaignId")
+    suspend fun getCampaign(campaignId: String): CampaignEntity?
+
+    @Upsert
+    suspend fun upsertCampaign(campaign: CampaignEntity)
+
+    @Update
+    suspend fun updateCampaign(campaign: CampaignEntity)
+
+    @Query("SELECT * FROM session WHERE campaign_id = :campaignId ORDER BY session_number DESC")
+    fun observeSessions(campaignId: String): Flow<List<SessionEntity>>
+
+    @Query("SELECT * FROM session WHERE campaign_id = :campaignId AND ended_at_epoch_ms IS NULL ORDER BY session_number DESC LIMIT 1")
+    suspend fun getActiveSession(campaignId: String): SessionEntity?
+
+    @Upsert
+    suspend fun upsertSession(session: SessionEntity)
+
+    @Query("SELECT * FROM turn WHERE campaign_id = :campaignId AND is_rewound = 0 ORDER BY turn_index ASC")
+    fun observeActiveTurns(campaignId: String): Flow<List<TurnEntity>>
+
+    @Query("SELECT * FROM turn WHERE campaign_id = :campaignId AND is_rewound = 0 ORDER BY turn_index DESC LIMIT :limit")
+    suspend fun getRecentActiveTurns(campaignId: String, limit: Int): List<TurnEntity>
+
+    @Query("SELECT COALESCE(MAX(turn_index), 0) FROM turn WHERE campaign_id = :campaignId AND is_rewound = 0")
+    suspend fun getLatestActiveTurnIndex(campaignId: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertTurn(turn: TurnEntity)
+
+    @Query("UPDATE turn SET is_rewound = 1 WHERE campaign_id = :campaignId AND turn_index > :targetTurnIndex AND is_rewound = 0")
+    suspend fun markTurnsRewoundAfter(campaignId: String, targetTurnIndex: Int)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertEvents(events: List<EventEntity>)
+
+    @Query("SELECT * FROM event WHERE campaign_id = :campaignId AND turn_index <= :maxTurnIndex ORDER BY turn_index ASC, created_at_epoch_ms ASC")
+    suspend fun getEventsUpToTurn(campaignId: String, maxTurnIndex: Int): List<EventEntity>
+
+    @Query("SELECT * FROM summary WHERE campaign_id = :campaignId ORDER BY created_at_epoch_ms DESC")
+    fun observeSummaries(campaignId: String): Flow<List<SummaryEntity>>
+
+    @Query("SELECT * FROM summary WHERE campaign_id = :campaignId AND tier = :tier ORDER BY to_turn_index DESC LIMIT :limit")
+    suspend fun getLatestSummariesByTier(campaignId: String, tier: String, limit: Int): List<SummaryEntity>
+
+    @Upsert
+    suspend fun insertSummary(summary: SummaryEntity)
+
+    @Query("SELECT * FROM session WHERE campaign_id = :campaignId ORDER BY session_number ASC")
+    suspend fun getSessionsForCampaign(campaignId: String): List<SessionEntity>
+
+    @Query("SELECT * FROM turn WHERE campaign_id = :campaignId ORDER BY turn_index ASC, created_at_epoch_ms ASC")
+    suspend fun getAllTurnsForCampaign(campaignId: String): List<TurnEntity>
+
+    @Query("SELECT * FROM event WHERE campaign_id = :campaignId ORDER BY turn_index ASC, created_at_epoch_ms ASC")
+    suspend fun getAllEventsForCampaign(campaignId: String): List<EventEntity>
+
+    @Query("SELECT * FROM summary WHERE campaign_id = :campaignId ORDER BY from_turn_index ASC, created_at_epoch_ms ASC")
+    suspend fun getAllSummariesForCampaign(campaignId: String): List<SummaryEntity>
+}
+
+===== END FILE: app/src/main/java/com/example/data/db/dao/CampaignDao.kt =====
+
+
+===== FILE: app/src/main/java/com/example/data/db/dao/CharacterDao.kt =====
+package com.example.data.db.dao
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Upsert
+import com.example.data.db.entities.CharacterEntity
+import com.example.data.db.entities.CombatStateEntity
+import com.example.data.db.entities.InventoryItemEntity
+import com.example.data.db.entities.RollLogEntity
+import com.example.data.db.entities.RulesetPackEntity
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface CharacterDao {
+    @Query("SELECT * FROM character WHERE campaign_id = :campaignId ORDER BY is_player DESC, name ASC")
+    fun observeCharacters(campaignId: String): Flow<List<CharacterEntity>>
+
+    @Query("SELECT * FROM character WHERE campaign_id = :campaignId AND is_player = 1 LIMIT 1")
+    suspend fun getPlayerCharacter(campaignId: String): CharacterEntity?
+
+    @Query("SELECT * FROM character WHERE campaign_id = :campaignId")
+    suspend fun getCharacters(campaignId: String): List<CharacterEntity>
+
+    @Upsert
+    suspend fun upsertCharacter(character: CharacterEntity)
+
+    @Query("SELECT * FROM inventory_item WHERE campaign_id = :campaignId ORDER BY is_equipped DESC, name ASC")
+    fun observeInventory(campaignId: String): Flow<List<InventoryItemEntity>>
+
+    @Query("SELECT * FROM inventory_item WHERE owner_character_id = :characterId")
+    suspend fun getInventoryForCharacter(characterId: String): List<InventoryItemEntity>
+
+    @Upsert
+    suspend fun upsertInventoryItem(item: InventoryItemEntity)
+
+    @Query("DELETE FROM inventory_item WHERE id = :itemId")
+    suspend fun deleteInventoryItem(itemId: String)
+
+    @Query("SELECT * FROM roll_log WHERE campaign_id = :campaignId ORDER BY created_at_epoch_ms DESC LIMIT :limit")
+    fun observeRecentRolls(campaignId: String, limit: Int = 50): Flow<List<RollLogEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertRollLogs(logs: List<RollLogEntity>)
+
+    @Query("SELECT * FROM combat_state WHERE campaign_id = :campaignId LIMIT 1")
+    fun observeCombatState(campaignId: String): Flow<CombatStateEntity?>
+
+    @Query("SELECT * FROM combat_state WHERE campaign_id = :campaignId LIMIT 1")
+    suspend fun getCombatState(campaignId: String): CombatStateEntity?
+
+    @Upsert
+    suspend fun upsertCombatState(state: CombatStateEntity)
+
+    @Query("SELECT * FROM ruleset_pack ORDER BY is_built_in DESC, name ASC")
+    fun observeRulesetPacks(): Flow<List<RulesetPackEntity>>
+
+    @Query("SELECT * FROM ruleset_pack WHERE id = :packId")
+    suspend fun getRulesetPack(packId: String): RulesetPackEntity?
+
+    @Upsert
+    suspend fun upsertRulesetPack(pack: RulesetPackEntity)
+
+    @Query("SELECT * FROM inventory_item WHERE campaign_id = :campaignId ORDER BY name ASC")
+    suspend fun getAllInventoryForCampaign(campaignId: String): List<InventoryItemEntity>
+
+    @Query("SELECT * FROM roll_log WHERE campaign_id = :campaignId ORDER BY turn_index ASC, created_at_epoch_ms ASC")
+    suspend fun getAllRollLogsForCampaign(campaignId: String): List<RollLogEntity>
+}
+
+===== END FILE: app/src/main/java/com/example/data/db/dao/CharacterDao.kt =====
+
+
+===== FILE: app/src/main/java/com/example/data/db/dao/ProviderDao.kt =====
+package com.example.data.db.dao
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Upsert
+import com.example.data.db.entities.LlmCallLogEntity
+import com.example.data.db.entities.ProviderKeyEntity
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface ProviderDao {
+    @Query("SELECT * FROM provider_key ORDER BY narration_priority ASC, created_at_epoch_ms ASC")
+    fun observeProviderKeys(): Flow<List<ProviderKeyEntity>>
+
+    @Query("SELECT * FROM provider_key WHERE is_enabled = 1 ORDER BY narration_priority ASC")
+    suspend fun getEnabledKeysForNarration(): List<ProviderKeyEntity>
+
+    @Query("SELECT * FROM provider_key WHERE is_enabled = 1 ORDER BY maintenance_priority ASC")
+    suspend fun getEnabledKeysForMaintenance(): List<ProviderKeyEntity>
+
+    @Query("SELECT * FROM provider_key WHERE id = :id")
+    suspend fun getProviderKey(id: String): ProviderKeyEntity?
+
+    @Upsert
+    suspend fun upsertProviderKey(key: ProviderKeyEntity)
+
+    @Query("DELETE FROM provider_key WHERE id = :id")
+    suspend fun deleteProviderKey(id: String)
+
+    @Query("SELECT * FROM llm_call_log ORDER BY created_at_epoch_ms DESC LIMIT :limit")
+    fun observeCallLogs(limit: Int = 100): Flow<List<LlmCallLogEntity>>
+
+    @Query("SELECT * FROM llm_call_log WHERE session_id = :sessionId ORDER BY created_at_epoch_ms DESC")
+    fun observeSessionCallLogs(sessionId: String): Flow<List<LlmCallLogEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCallLog(log: LlmCallLogEntity)
+}
+
+===== END FILE: app/src/main/java/com/example/data/db/dao/ProviderDao.kt =====
+
+
+===== FILE: app/src/main/java/com/example/data/db/dao/WorldDao.kt =====
+package com.example.data.db.dao
+
+import androidx.room.Dao
+import androidx.room.Query
+import androidx.room.RawQuery
+import androidx.room.Upsert
+import androidx.sqlite.db.SupportSQLiteQuery
+import com.example.data.db.entities.ClockEntity
+import com.example.data.db.entities.FactEntity
+import com.example.data.db.entities.GameEntityRecord
+import com.example.data.db.entities.PlayerNoteEntity
+import com.example.data.db.entities.RandomTableEntity
+import com.example.data.db.entities.RelationEntity
+import kotlinx.coroutines.flow.Flow
+
+data class FtsHitRow(
+    val recordId: String,
+    val rankScore: Double,
+)
+
+@Dao
+interface WorldDao {
+    @Query("SELECT * FROM entity WHERE campaign_id = :campaignId ORDER BY is_pinned DESC, importance DESC, name ASC")
+    fun observeEntities(campaignId: String): Flow<List<GameEntityRecord>>
+
+    @Query("SELECT * FROM entity WHERE campaign_id = :campaignId")
+    suspend fun getEntities(campaignId: String): List<GameEntityRecord>
+
+    @Query("SELECT * FROM entity WHERE id = :entityId")
+    suspend fun getEntity(entityId: String): GameEntityRecord?
+
+    @Upsert
+    suspend fun upsertEntity(entity: GameEntityRecord)
+
+    @Query("SELECT * FROM fact WHERE campaign_id = :campaignId AND status = 'ACTIVE' ORDER BY importance DESC, origin_turn_index DESC")
+    fun observeActiveFacts(campaignId: String): Flow<List<FactEntity>>
+
+    @Query("SELECT * FROM fact WHERE campaign_id = :campaignId AND status = 'ACTIVE' AND visibility = 'PLAYER_KNOWN' ORDER BY origin_turn_index DESC")
+    fun observePlayerKnownFacts(campaignId: String): Flow<List<FactEntity>>
+
+    @Query("SELECT * FROM fact WHERE campaign_id = :campaignId AND status = 'ACTIVE' ORDER BY importance DESC, origin_turn_index DESC")
+    suspend fun getActiveFacts(campaignId: String): List<FactEntity>
+
+    @Upsert
+    suspend fun upsertFacts(facts: List<FactEntity>)
+
+    @Query("UPDATE fact SET status = 'SUPERSEDED', supersede_reason = :reason WHERE id = :factId")
+    suspend fun markFactSuperseded(factId: String, reason: String)
+
+    @Query("SELECT * FROM clock WHERE campaign_id = :campaignId ORDER BY status ASC, updated_at_epoch_ms DESC")
+    fun observeClocks(campaignId: String): Flow<List<ClockEntity>>
+
+    @Query("SELECT * FROM clock WHERE campaign_id = :campaignId AND status = 'ACTIVE'")
+    suspend fun getActiveClocks(campaignId: String): List<ClockEntity>
+
+    @Upsert
+    suspend fun upsertClock(clock: ClockEntity)
+
+    @Query("SELECT * FROM relation WHERE campaign_id = :campaignId ORDER BY attitude_score DESC")
+    fun observeRelations(campaignId: String): Flow<List<RelationEntity>>
+
+    @Query("SELECT * FROM relation WHERE campaign_id = :campaignId")
+    suspend fun getRelations(campaignId: String): List<RelationEntity>
+
+    @Upsert
+    suspend fun upsertRelation(relation: RelationEntity)
+
+    @Query("SELECT * FROM random_table WHERE campaign_id IS NULL OR campaign_id = :campaignId")
+    suspend fun getRandomTables(campaignId: String): List<RandomTableEntity>
+
+    @Upsert
+    suspend fun upsertRandomTable(table: RandomTableEntity)
+
+    @Query("SELECT * FROM player_note WHERE campaign_id = :campaignId ORDER BY is_pinned DESC, updated_at_epoch_ms DESC")
+    fun observePlayerNotes(campaignId: String): Flow<List<PlayerNoteEntity>>
+
+    @Upsert
+    suspend fun upsertPlayerNote(note: PlayerNoteEntity)
+
+    @Query("DELETE FROM player_note WHERE id = :noteId")
+    suspend fun deletePlayerNote(noteId: String)
+
+    @RawQuery
+    suspend fun queryFtsHits(query: SupportSQLiteQuery): List<FtsHitRow>
+
+    @Query("SELECT * FROM fact WHERE campaign_id = :campaignId ORDER BY origin_turn_index ASC, created_at_epoch_ms ASC")
+    suspend fun getAllFactsForCampaign(campaignId: String): List<FactEntity>
+
+    @Query("SELECT * FROM clock WHERE campaign_id = :campaignId ORDER BY updated_at_epoch_ms ASC")
+    suspend fun getAllClocksForCampaign(campaignId: String): List<ClockEntity>
+
+    @Query("SELECT * FROM player_note WHERE campaign_id = :campaignId ORDER BY updated_at_epoch_ms ASC")
+    suspend fun getAllPlayerNotesForCampaign(campaignId: String): List<PlayerNoteEntity>
+}
+
+===== END FILE: app/src/main/java/com/example/data/db/dao/WorldDao.kt =====
+
+
+===== FILE: app/src/main/java/com/example/data/db/entities/CampaignEntities.kt =====
+package com.example.data.db.entities
+
+import androidx.room.ColumnInfo
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+@Entity(tableName = "campaign")
+data class CampaignEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    @ColumnInfo(name = "genre_tone") val genreTone: String,
+    @ColumnInfo(name = "setting_description") val settingDescription: String,
+    @ColumnInfo(name = "campaign_bible") val campaignBible: String,
+    @ColumnInfo(name = "style_guide") val styleGuide: String,
+    @ColumnInfo(name = "lethality_level") val lethalityLevel: String,
+    @ColumnInfo(name = "play_style") val playStyle: String,
+    @ColumnInfo(name = "lines_and_veils_json") val linesAndVeilsJson: String,
+    @ColumnInfo(name = "ai_companions_enabled") val aiCompanionsEnabled: Boolean,
+    @ColumnInfo(name = "ruleset_pack_id") val rulesetPackId: String,
+    @ColumnInfo(name = "enabled_rule_modules_json") val enabledRuleModulesJson: String,
+    @ColumnInfo(name = "current_location_id") val currentLocationId: String?,
+    @ColumnInfo(name = "current_location_name") val currentLocationName: String,
+    @ColumnInfo(name = "world_time_minutes") val worldTimeMinutes: Long,
+    @ColumnInfo(name = "last_provider_id") val lastProviderId: String?,
+    @ColumnInfo(name = "last_model_id") val lastModelId: String?,
+    @ColumnInfo(name = "session_zero_completed") val sessionZeroCompleted: Boolean,
+    @ColumnInfo(name = "created_at_epoch_ms") val createdAtEpochMs: Long,
+    @ColumnInfo(name = "updated_at_epoch_ms") val updatedAtEpochMs: Long,
+)
+
+@Entity(
+    tableName = "session",
+    foreignKeys = [
+        ForeignKey(
+            entity = CampaignEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["campaign_id"],
+            onDelete = ForeignKey.CASCADE,
+        )
+    ],
+    indices = [Index(value = ["campaign_id"])],
+)
+data class SessionEntity(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "campaign_id") val campaignId: String,
+    @ColumnInfo(name = "session_number") val sessionNumber: Int,
+    val title: String,
+    @ColumnInfo(name = "started_at_epoch_ms") val startedAtEpochMs: Long,
+    @ColumnInfo(name = "ended_at_epoch_ms") val endedAtEpochMs: Long?,
+    @ColumnInfo(name = "recap_text") val recapText: String?,
+    @ColumnInfo(name = "spending_cap_usd") val spendingCapUsd: Double?,
+    @ColumnInfo(name = "total_tokens") val totalTokens: Long,
+    @ColumnInfo(name = "estimated_cost_usd") val estimatedCostUsd: Double,
+)
+
+@Entity(
+    tableName = "turn",
+    foreignKeys = [
+        ForeignKey(
+            entity = CampaignEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["campaign_id"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+        ForeignKey(
+            entity = SessionEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["session_id"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [
+        Index(value = ["campaign_id", "turn_index"]),
+        Index(value = ["session_id"]),
+    ],
+)
+data class TurnEntity(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "campaign_id") val campaignId: String,
+    @ColumnInfo(name = "session_id") val sessionId: String,
+    @ColumnInfo(name = "turn_index") val turnIndex: Int,
+    @ColumnInfo(name = "player_action") val playerAction: String,
+    val narration: String,
+    @ColumnInfo(name = "structured_json") val structuredJson: String,
+    @ColumnInfo(name = "suggestions_json") val suggestionsJson: String,
+    @ColumnInfo(name = "provider_id") val providerId: String,
+    @ColumnInfo(name = "model_id") val modelId: String,
+    @ColumnInfo(name = "input_tokens") val inputTokens: Int,
+    @ColumnInfo(name = "output_tokens") val outputTokens: Int,
+    @ColumnInfo(name = "cached_tokens") val cachedTokens: Int,
+    @ColumnInfo(name = "latency_ms") val latencyMs: Long,
+    @ColumnInfo(name = "is_rewound") val isRewound: Boolean = false,
+    @ColumnInfo(name = "created_at_epoch_ms") val createdAtEpochMs: Long,
+)
+
+@Entity(
+    tableName = "event",
+    foreignKeys = [
+        ForeignKey(
+            entity = CampaignEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["campaign_id"],
+            onDelete = ForeignKey.CASCADE,
+        )
+    ],
+    indices = [
+        Index(value = ["campaign_id", "turn_index"]),
+        Index(value = ["turn_id"]),
+    ],
+)
+data class EventEntity(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "campaign_id") val campaignId: String,
+    @ColumnInfo(name = "session_id") val sessionId: String,
+    @ColumnInfo(name = "turn_id") val turnId: String,
+    @ColumnInfo(name = "turn_index") val turnIndex: Int,
+    @ColumnInfo(name = "event_type") val eventType: String,
+    @ColumnInfo(name = "payload_json") val payloadJson: String,
+    @ColumnInfo(name = "searchable_text") val searchableText: String,
+    val importance: Int,
+    @ColumnInfo(name = "is_pinned") val isPinned: Boolean = false,
+    @ColumnInfo(name = "created_at_epoch_ms") val createdAtEpochMs: Long,
+)
+
+@Entity(
+    tableName = "summary",
+    foreignKeys = [
+        ForeignKey(
+            entity = CampaignEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["campaign_id"],
+            onDelete = ForeignKey.CASCADE,
+        )
+    ],
+    indices = [
+        Index(value = ["campaign_id", "tier"]),
+        Index(value = ["session_id"]),
+    ],
+)
+data class SummaryEntity(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "campaign_id") val campaignId: String,
+    @ColumnInfo(name = "session_id") val sessionId: String?,
+    val tier: String,
+    @ColumnInfo(name = "from_turn_index") val fromTurnIndex: Int,
+    @ColumnInfo(name = "to_turn_index") val toTurnIndex: Int,
+    val content: String,
+    @ColumnInfo(name = "open_hooks_json") val openHooksJson: String,
+    @ColumnInfo(name = "token_estimate") val tokenEstimate: Int,
+    @ColumnInfo(name = "created_at_epoch_ms") val createdAtEpochMs: Long,
+)
+
+===== END FILE: app/src/main/java/com/example/data/db/entities/CampaignEntities.kt =====
+
+
+===== FILE: app/src/main/java/com/example/data/db/entities/CharacterEntities.kt =====
+package com.example.data.db.entities
+
+import androidx.room.ColumnInfo
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+@Entity(
+    tableName = "character",
+    foreignKeys = [
+        ForeignKey(
+            entity = CampaignEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["campaign_id"],
+            onDelete = ForeignKey.CASCADE,
+        )
+    ],
+    indices = [Index(value = ["campaign_id", "is_player"])],
+)
+data class CharacterEntity(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "campaign_id") val campaignId: String,
+    val name: String,
+    @ColumnInfo(name = "is_player") val isPlayer: Boolean,
+    @ColumnInfo(name = "archetype_or_class") val archetypeOrClass: String,
+    val level: Int,
+    @ColumnInfo(name = "hp_current") val hpCurrent: Int,
+    @ColumnInfo(name = "hp_max") val hpMax: Int,
+    @ColumnInfo(name = "defense_ac") val defenseAc: Int,
+    @ColumnInfo(name = "stress_current") val stressCurrent: Int,
+    @ColumnInfo(name = "stress_max") val stressMax: Int,
+    @ColumnInfo(name = "wounds_json") val woundsJson: String,
+    @ColumnInfo(name = "attributes_json") val attributesJson: String,
+    @ColumnInfo(name = "skills_json") val skillsJson: String,
+    @ColumnInfo(name = "conditions_json") val conditionsJson: String,
+    val gold: Int,
+    @ColumnInfo(name = "max_carry_weight") val maxCarryWeight: Double,
+    val notes: String,
+    @ColumnInfo(name = "updated_at_epoch_ms") val updatedAtEpochMs: Long,
+)
+
+@Entity(
+    tableName = "inventory_item",
+    foreignKeys = [
+        ForeignKey(
+            entity = CampaignEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["campaign_id"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+        ForeignKey(
+            entity = CharacterEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["owner_character_id"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [
+        Index(value = ["campaign_id"]),
+        Index(value = ["owner_character_id"]),
+    ],
+)
+data class InventoryItemEntity(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "campaign_id") val campaignId: String,
+    @ColumnInfo(name = "owner_character_id") val ownerCharacterId: String,
+    val name: String,
+    val description: String,
+    val quantity: Int,
+    @ColumnInfo(name = "unit_weight") val unitWeight: Double,
+    @ColumnInfo(name = "is_equipped") val isEquipped: Boolean,
+    @ColumnInfo(name = "tags_json") val tagsJson: String,
+    @ColumnInfo(name = "updated_at_epoch_ms") val updatedAtEpochMs: Long,
+)
+
+@Entity(
+    tableName = "roll_log",
+    foreignKeys = [
+        ForeignKey(
+            entity = CampaignEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["campaign_id"],
+            onDelete = ForeignKey.CASCADE,
+        )
+    ],
+    indices = [
+        Index(value = ["campaign_id", "turn_index"]),
+        Index(value = ["turn_id"]),
+    ],
+)
+data class RollLogEntity(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "campaign_id") val campaignId: String,
+    @ColumnInfo(name = "turn_id") val turnId: String?,
+    @ColumnInfo(name = "turn_index") val turnIndex: Int,
+    @ColumnInfo(name = "request_id") val requestId: String,
+    val kind: String,
+    val expression: String,
+    @ColumnInfo(name = "individual_rolls_json") val individualRollsJson: String,
+    val modifier: Int,
+    val total: Int,
+    val dc: Int?,
+    val success: Boolean?,
+    @ColumnInfo(name = "advantage_mode") val advantageMode: String,
+    val reason: String,
+    @ColumnInfo(name = "created_at_epoch_ms") val createdAtEpochMs: Long,
+)
+
+@Entity(
+    tableName = "combat_state",
+    foreignKeys = [
+        ForeignKey(
+            entity = CampaignEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["campaign_id"],
+            onDelete = ForeignKey.CASCADE,
+        )
+    ],
+    indices = [Index(value = ["campaign_id"], unique = true)],
+)
+data class CombatStateEntity(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "campaign_id") val campaignId: String,
+    @ColumnInfo(name = "is_active") val isActive: Boolean,
+    @ColumnInfo(name = "round_number") val roundNumber: Int,
+    @ColumnInfo(name = "active_combatant_index") val activeCombatantIndex: Int,
+    @ColumnInfo(name = "combatants_json") val combatantsJson: String,
+    @ColumnInfo(name = "updated_at_epoch_ms") val updatedAtEpochMs: Long,
+)
+
+@Entity(tableName = "ruleset_pack")
+data class RulesetPackEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val version: String,
+    @ColumnInfo(name = "is_built_in") val isBuiltIn: Boolean,
+    @ColumnInfo(name = "json_content") val jsonContent: String,
+    @ColumnInfo(name = "created_at_epoch_ms") val createdAtEpochMs: Long,
+)
+
+===== END FILE: app/src/main/java/com/example/data/db/entities/CharacterEntities.kt =====
+
+
+===== FILE: app/src/main/java/com/example/data/db/entities/ProviderEntities.kt =====
+package com.example.data.db.entities
+
+import androidx.room.ColumnInfo
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+@Entity(
+    tableName = "provider_key",
+    indices = [
+        Index(value = ["provider_type"]),
+        Index(value = ["narration_priority"]),
+        Index(value = ["maintenance_priority"]),
+    ],
+)
+data class ProviderKeyEntity(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "provider_type") val providerType: String,
+    val label: String,
+    @ColumnInfo(name = "base_url") val baseUrl: String,
+    @ColumnInfo(name = "allow_local_http") val allowLocalHttp: Boolean = false,
+    @ColumnInfo(name = "encrypted_api_key_b64") val encryptedApiKeyB64: String,
+    @ColumnInfo(name = "iv_b64") val ivB64: String,
+    @ColumnInfo(name = "default_model_id") val defaultModelId: String,
+    @ColumnInfo(name = "narration_priority") val narrationPriority: Int,
+    @ColumnInfo(name = "maintenance_priority") val maintenancePriority: Int,
+    @ColumnInfo(name = "is_enabled") val isEnabled: Boolean = true,
+    @ColumnInfo(name = "disabled_reason") val disabledReason: String? = null,
+    @ColumnInfo(name = "cooldown_until_epoch_ms") val cooldownUntilEpochMs: Long = 0L,
+    @ColumnInfo(name = "consecutive_failures") val consecutiveFailures: Int = 0,
+    @ColumnInfo(name = "created_at_epoch_ms") val createdAtEpochMs: Long,
+)
+
+@Entity(
+    tableName = "llm_call_log",
+    indices = [
+        Index(value = ["campaign_id", "created_at_epoch_ms"]),
+        Index(value = ["session_id"]),
+    ],
+)
+data class LlmCallLogEntity(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "campaign_id") val campaignId: String?,
+    @ColumnInfo(name = "session_id") val sessionId: String?,
+    @ColumnInfo(name = "turn_id") val turnId: String?,
+    @ColumnInfo(name = "task_role") val taskRole: String,
+    @ColumnInfo(name = "provider_id") val providerId: String,
+    @ColumnInfo(name = "model_id") val modelId: String,
+    @ColumnInfo(name = "key_alias") val keyAlias: String,
+    @ColumnInfo(name = "prompt_tokens_estimated") val promptTokensEstimated: Int,
+    @ColumnInfo(name = "prompt_tokens_actual") val promptTokensActual: Int,
+    @ColumnInfo(name = "completion_tokens_actual") val completionTokensActual: Int,
+    @ColumnInfo(name = "cached_tokens_actual") val cachedTokensActual: Int,
+    @ColumnInfo(name = "latency_ms") val latencyMs: Long,
+    @ColumnInfo(name = "estimated_cost_usd") val estimatedCostUsd: Double,
+    val status: String,
+    @ColumnInfo(name = "error_detail") val errorDetail: String?,
+    @ColumnInfo(name = "created_at_epoch_ms") val createdAtEpochMs: Long,
+)
+
+===== END FILE: app/src/main/java/com/example/data/db/entities/ProviderEntities.kt =====
+
+
+===== FILE: app/src/main/java/com/example/data/db/entities/WorldEntities.kt =====
+package com.example.data.db.entities
+
+import androidx.room.ColumnInfo
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+@Entity(
+    tableName = "entity",
+    foreignKeys = [
+        ForeignKey(
+            entity = CampaignEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["campaign_id"],
+            onDelete = ForeignKey.CASCADE,
+        )
+    ],
+    indices = [
+        Index(value = ["campaign_id", "kind"]),
+        Index(value = ["campaign_id", "name"]),
+    ],
+)
+data class GameEntityRecord(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "campaign_id") val campaignId: String,
+    val kind: String,
+    val name: String,
+    @ColumnInfo(name = "aliases_json") val aliasesJson: String,
+    @ColumnInfo(name = "tags_json") val tagsJson: String,
+    @ColumnInfo(name = "card_json") val cardJson: String,
+    @ColumnInfo(name = "is_alive") val isAlive: Boolean = true,
+    @ColumnInfo(name = "is_pinned") val isPinned: Boolean = false,
+    val importance: Int = 5,
+    @ColumnInfo(name = "last_seen_turn_index") val lastSeenTurnIndex: Int = 0,
+    @ColumnInfo(name = "updated_at_epoch_ms") val updatedAtEpochMs: Long,
+)
+
+@Entity(
+    tableName = "fact",
+    foreignKeys = [
+        ForeignKey(
+            entity = CampaignEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["campaign_id"],
+            onDelete = ForeignKey.CASCADE,
+        )
+    ],
+    indices = [
+        Index(value = ["campaign_id", "status"]),
+        Index(value = ["campaign_id", "visibility"]),
+    ],
+)
+data class FactEntity(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "campaign_id") val campaignId: String,
+    val subject: String,
+    val predicate: String,
+    @ColumnInfo(name = "object_value") val objectValue: String,
+    val importance: Int,
+    val visibility: String,
+    @ColumnInfo(name = "known_by_json") val knownByJson: String,
+    val status: String = "ACTIVE",
+    @ColumnInfo(name = "supersedes_fact_id") val supersedesFactId: String? = null,
+    @ColumnInfo(name = "supersede_reason") val supersedeReason: String? = null,
+    @ColumnInfo(name = "origin_turn_index") val originTurnIndex: Int,
+    @ColumnInfo(name = "created_at_epoch_ms") val createdAtEpochMs: Long,
+)
+
+@Entity(
+    tableName = "clock",
+    foreignKeys = [
+        ForeignKey(
+            entity = CampaignEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["campaign_id"],
+            onDelete = ForeignKey.CASCADE,
+        )
+    ],
+    indices = [Index(value = ["campaign_id", "status"])],
+)
+data class ClockEntity(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "campaign_id") val campaignId: String,
+    val title: String,
+    val description: String,
+    @ColumnInfo(name = "faction_or_source") val factionOrSource: String,
+    @ColumnInfo(name = "current_segments") val currentSegments: Int,
+    @ColumnInfo(name = "max_segments") val maxSegments: Int,
+    val visibility: String,
+    val status: String,
+    @ColumnInfo(name = "updated_at_epoch_ms") val updatedAtEpochMs: Long,
+)
+
+@Entity(
+    tableName = "relation",
+    foreignKeys = [
+        ForeignKey(
+            entity = CampaignEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["campaign_id"],
+            onDelete = ForeignKey.CASCADE,
+        )
+    ],
+    indices = [
+        Index(value = ["campaign_id", "npc_entity_id"], unique = true),
+    ],
+)
+data class RelationEntity(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "campaign_id") val campaignId: String,
+    @ColumnInfo(name = "npc_entity_id") val npcEntityId: String,
+    @ColumnInfo(name = "npc_name") val npcName: String,
+    @ColumnInfo(name = "attitude_score") val attitudeScore: Int,
+    @ColumnInfo(name = "trust_notes") val trustNotes: String,
+    @ColumnInfo(name = "last_updated_turn_index") val lastUpdatedTurnIndex: Int,
+)
+
+@Entity(
+    tableName = "random_table",
+    indices = [Index(value = ["campaign_id", "category"])],
+)
+data class RandomTableEntity(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "campaign_id") val campaignId: String?,
+    val category: String,
+    @ColumnInfo(name = "culture_or_biome") val cultureOrBiome: String,
+    @ColumnInfo(name = "entries_json") val entriesJson: String,
+    @ColumnInfo(name = "recently_used_json") val recentlyUsedJson: String,
+)
+
+@Entity(
+    tableName = "player_note",
+    foreignKeys = [
+        ForeignKey(
+            entity = CampaignEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["campaign_id"],
+            onDelete = ForeignKey.CASCADE,
+        )
+    ],
+    indices = [Index(value = ["campaign_id"])],
+)
+data class PlayerNoteEntity(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "campaign_id") val campaignId: String,
+    val title: String,
+    val content: String,
+    @ColumnInfo(name = "is_pinned") val isPinned: Boolean = false,
+    @ColumnInfo(name = "updated_at_epoch_ms") val updatedAtEpochMs: Long,
+)
+
+===== END FILE: app/src/main/java/com/example/data/db/entities/WorldEntities.kt =====
+
+
+===== FILE: app/src/main/java/com/example/data/prefs/AppPreferencesDataStore.kt =====
+package com.example.data.prefs
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.doublePreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.grimorioDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "grimorio_settings"
+)
+
+enum class CostTier(
+    val labelPtBr: String,
+    val inputBudgetTokens: Int,
+    val maxOutputTokens: Int,
+) {
+    ECONOMICO("Econômico", 3600, 450),
+    NORMAL("Normal", 6000, 800),
+    RICO("Rico", 9600, 1400),
+}
+
+data class UserPreferences(
+    val costTier: CostTier = CostTier.NORMAL,
+    val narrationWordLimit: Int = 180,
+    val autoRollDice: Boolean = false,
+    val hapticsEnabled: Boolean = true,
+    val highContrast: Boolean = false,
+    val fontScaleMultiplier: Float = 1.0f,
+    val sessionSpendingCapUsd: Double = 2.0,
+    val pendingActionCampaignId: String? = null,
+    val pendingActionText: String? = null,
+)
+
+class AppPreferencesDataStore(private val context: Context) {
+
+    private object Keys {
+        val COST_TIER = stringPreferencesKey("cost_tier")
+        val NARRATION_WORD_LIMIT = intPreferencesKey("narration_word_limit")
+        val AUTO_ROLL_DICE = booleanPreferencesKey("auto_roll_dice")
+        val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
+        val HIGH_CONTRAST = booleanPreferencesKey("high_contrast")
+        val FONT_SCALE = floatPreferencesKey("font_scale")
+        val SESSION_CAP_USD = doublePreferencesKey("session_cap_usd")
+        val PENDING_CAMPAIGN_ID = stringPreferencesKey("pending_campaign_id")
+        val PENDING_ACTION_TEXT = stringPreferencesKey("pending_action_text")
+    }
+
+    val preferences: Flow<UserPreferences> = context.grimorioDataStore.data.map { prefs ->
+        val tierName = prefs[Keys.COST_TIER] ?: CostTier.NORMAL.name
+        val tier = CostTier.entries.firstOrNull { it.name == tierName } ?: CostTier.NORMAL
+        UserPreferences(
+            costTier = tier,
+            narrationWordLimit = prefs[Keys.NARRATION_WORD_LIMIT] ?: 180,
+            autoRollDice = prefs[Keys.AUTO_ROLL_DICE] ?: false,
+            hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
+            highContrast = prefs[Keys.HIGH_CONTRAST] ?: false,
+            fontScaleMultiplier = prefs[Keys.FONT_SCALE] ?: 1.0f,
+            sessionSpendingCapUsd = prefs[Keys.SESSION_CAP_USD] ?: 2.0,
+            pendingActionCampaignId = prefs[Keys.PENDING_CAMPAIGN_ID],
+            pendingActionText = prefs[Keys.PENDING_ACTION_TEXT],
+        )
+    }
+
+    suspend fun updateCostTier(tier: CostTier) {
+        context.grimorioDataStore.edit { it[Keys.COST_TIER] = tier.name }
+    }
+
+    suspend fun updateNarrationWordLimit(limit: Int) {
+        context.grimorioDataStore.edit { it[Keys.NARRATION_WORD_LIMIT] = limit.coerceIn(80, 450) }
+    }
+
+    suspend fun updateAutoRollDice(enabled: Boolean) {
+        context.grimorioDataStore.edit { it[Keys.AUTO_ROLL_DICE] = enabled }
+    }
+
+    suspend fun updateAccessibility(
+        fontScale: Float,
+        highContrast: Boolean,
+        hapticsEnabled: Boolean,
+    ) {
+        context.grimorioDataStore.edit {
+            it[Keys.FONT_SCALE] = fontScale.coerceIn(0.85f, 1.45f)
+            it[Keys.HIGH_CONTRAST] = highContrast
+            it[Keys.HAPTICS_ENABLED] = hapticsEnabled
+        }
+    }
+
+    suspend fun savePendingAction(campaignId: String, actionText: String) {
+        context.grimorioDataStore.edit {
+            it[Keys.PENDING_CAMPAIGN_ID] = campaignId
+            it[Keys.PENDING_ACTION_TEXT] = actionText
+        }
+    }
+
+    suspend fun clearPendingAction() {
+        context.grimorioDataStore.edit {
+            it.remove(Keys.PENDING_CAMPAIGN_ID)
+            it.remove(Keys.PENDING_ACTION_TEXT)
+        }
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/data/prefs/AppPreferencesDataStore.kt =====
+
+
+===== FILE: app/src/main/java/com/example/data/repository/CampaignRepository.kt =====
+package com.example.data.repository
+
+import androidx.room.withTransaction
+import androidx.sqlite.db.SimpleSQLiteQuery
+import com.example.data.db.Fts5SchemaInitializer
+import com.example.data.db.FtsEngine
+import com.example.data.db.GrimorioDatabase
+import com.example.data.db.entities.CampaignEntity
+import com.example.data.db.entities.CharacterEntity
+import com.example.data.db.entities.ClockEntity
+import com.example.data.db.entities.EventEntity
+import com.example.data.db.entities.FactEntity
+import com.example.data.db.entities.GameEntityRecord
+import com.example.data.db.entities.InventoryItemEntity
+import com.example.data.db.entities.RelationEntity
+import com.example.data.db.entities.RollLogEntity
+import com.example.data.db.entities.RulesetPackEntity
+import com.example.data.db.entities.SessionEntity
+import com.example.data.db.entities.TurnEntity
+import com.example.domain.rules.DefaultRulesets
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.flow.Flow
+import java.util.UUID
+
+data class CommittedTurnBundle(
+    val campaignUpdated: CampaignEntity,
+    val turn: TurnEntity,
+    val events: List<EventEntity>,
+    val updatedPlayerCharacter: CharacterEntity?,
+    val upsertedItems: List<InventoryItemEntity> = emptyList(),
+    val deletedItemIds: List<String> = emptyList(),
+    val addedFacts: List<FactEntity> = emptyList(),
+    val supersededFacts: Map<String, String> = emptyMap(),
+    val upsertedClocks: List<ClockEntity> = emptyList(),
+    val upsertedRelations: List<RelationEntity> = emptyList(),
+    val rollLogs: List<RollLogEntity> = emptyList(),
+)
+
+class CampaignRepository(
+    private val db: GrimorioDatabase,
+    private val moshi: Moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build(),
+) {
+    private val campaignDao = db.campaignDao()
+    private val worldDao = db.worldDao()
+    private val characterDao = db.characterDao()
+    private val stringListAdapter = moshi.adapter<List<String>>(
+        Types.newParameterizedType(List::class.java, String::class.java)
+    )
+
+    fun observeCampaigns(): Flow<List<CampaignEntity>> = campaignDao.observeCampaigns()
+
+    fun observeCampaign(campaignId: String): Flow<CampaignEntity?> = campaignDao.observeCampaign(campaignId)
+
+    fun observeActiveTurns(campaignId: String): Flow<List<TurnEntity>> = campaignDao.observeActiveTurns(campaignId)
+
+    fun observePlayerKnownFacts(campaignId: String): Flow<List<FactEntity>> = worldDao.observePlayerKnownFacts(campaignId)
+
+    fun observeEntities(campaignId: String): Flow<List<GameEntityRecord>> = worldDao.observeEntities(campaignId)
+
+    fun observeClocks(campaignId: String): Flow<List<ClockEntity>> = worldDao.observeClocks(campaignId)
+
+    fun observeCharacters(campaignId: String): Flow<List<CharacterEntity>> = characterDao.observeCharacters(campaignId)
+
+    fun observeInventory(campaignId: String): Flow<List<InventoryItemEntity>> = characterDao.observeInventory(campaignId)
+
+    suspend fun ensureBuiltInRulesetSeeded() {
+        val existing = characterDao.getRulesetPack(DefaultRulesets.HYBRID_D20_ID)
+        if (existing == null) {
+            characterDao.upsertRulesetPack(
+                RulesetPackEntity(
+                    id = DefaultRulesets.HYBRID_D20_ID,
+                    name = "Híbrido d20 — Clássico & Sombrio",
+                    version = "1.0.0",
+                    isBuiltIn = true,
+                    jsonContent = DefaultRulesets.HYBRID_D20_JSON,
+                    createdAtEpochMs = System.currentTimeMillis(),
+                )
+            )
+        }
+    }
+
+    suspend fun commitTurnAtomically(bundle: CommittedTurnBundle) {
+        db.withTransaction {
+            campaignDao.updateCampaign(bundle.campaignUpdated)
+            campaignDao.insertTurn(bundle.turn)
+            if (bundle.events.isNotEmpty()) {
+                campaignDao.insertEvents(bundle.events)
+            }
+            bundle.updatedPlayerCharacter?.let { characterDao.upsertCharacter(it) }
+            bundle.upsertedItems.forEach { characterDao.upsertInventoryItem(it) }
+            bundle.deletedItemIds.forEach { characterDao.deleteInventoryItem(it) }
+            if (bundle.addedFacts.isNotEmpty()) {
+                worldDao.upsertFacts(bundle.addedFacts)
+            }
+            bundle.supersededFacts.forEach { (factId, reason) ->
+                worldDao.markFactSuperseded(factId, reason)
+            }
+            bundle.upsertedClocks.forEach { worldDao.upsertClock(it) }
+            bundle.upsertedRelations.forEach { worldDao.upsertRelation(it) }
+            if (bundle.rollLogs.isNotEmpty()) {
+                characterDao.insertRollLogs(bundle.rollLogs)
+            }
+        }
+    }
+
+    suspend fun rewindToTurn(campaignId: String, targetTurnIndex: Int) {
+        db.withTransaction {
+            val latest = campaignDao.getLatestActiveTurnIndex(campaignId)
+            if (targetTurnIndex >= latest) return@withTransaction
+            campaignDao.markTurnsRewoundAfter(campaignId, targetTurnIndex)
+            val rewindEvent = EventEntity(
+                id = UUID.randomUUID().toString(),
+                campaignId = campaignId,
+                sessionId = campaignDao.getActiveSession(campaignId)?.id ?: "rewind",
+                turnId = "rewind-$targetTurnIndex-${System.currentTimeMillis()}",
+                turnIndex = targetTurnIndex,
+                eventType = "TURN_REWOUND",
+                payloadJson = "{\"rewoundFrom\":$latest,\"rewoundTo\":$targetTurnIndex}",
+                searchableText = "Retrocesso de turno de $latest para $targetTurnIndex",
+                importance = 3,
+                isPinned = false,
+                createdAtEpochMs = System.currentTimeMillis(),
+            )
+            campaignDao.insertEvents(listOf(rewindEvent))
+        }
+    }
+
+    suspend fun searchEntityScores(campaignId: String, rawQuery: String): Map<String, Double> {
+        val sanitized = sanitizeFtsQuery(rawQuery)
+        if (sanitized.isBlank()) return emptyMap()
+
+        val engine = Fts5SchemaInitializer.lastStatus.engine
+        if (engine == FtsEngine.NONE) {
+            val entities = worldDao.getEntities(campaignId)
+            val terms = sanitized.split(" ").filter { it.length >= 2 }
+            return entities.mapNotNull { entity ->
+                val haystack = "${entity.name} ${entity.aliasesJson} ${entity.tagsJson} ${entity.cardJson}".lowercase()
+                val hits = terms.count { haystack.contains(it) }
+                if (hits > 0) entity.id to (hits * 2.5) else null
+            }.toMap()
+        }
+
+        val sql = if (engine == FtsEngine.FTS5) {
+            "SELECT record_id AS recordId, (-bm25(entity_fts) + 1.0) AS rankScore FROM entity_fts WHERE campaign_id = ? AND entity_fts MATCH ? LIMIT 25"
+        } else {
+            "SELECT record_id AS recordId, 3.0 AS rankScore FROM entity_fts WHERE campaign_id = ? AND entity_fts MATCH ? LIMIT 25"
+        }
+
+        return try {
+            worldDao.queryFtsHits(SimpleSQLiteQuery(sql, arrayOf(campaignId, sanitized)))
+                .associate { it.recordId to it.rankScore.coerceAtLeast(0.5) }
+        } catch (_: Throwable) {
+            emptyMap()
+        }
+    }
+
+    suspend fun createInitialSession(campaignId: String, number: Int, title: String): SessionEntity {
+        val session = SessionEntity(
+            id = UUID.randomUUID().toString(),
+            campaignId = campaignId,
+            sessionNumber = number,
+            title = title,
+            startedAtEpochMs = System.currentTimeMillis(),
+            endedAtEpochMs = null,
+            recapText = null,
+            spendingCapUsd = null,
+            totalTokens = 0L,
+            estimatedCostUsd = 0.0,
+        )
+        campaignDao.upsertSession(session)
+        return session
+    }
+
+    fun parseJsonStringList(json: String): List<String> {
+        return try {
+            stringListAdapter.fromJson(json).orEmpty()
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    private fun sanitizeFtsQuery(input: String): String {
+        return input.lowercase()
+            .replace(Regex("""[^\p{L}\p{N}\s]"""), " ")
+            .split(Regex("""\s+"""))
+            .filter { it.length >= 3 }
+            .distinct()
+            .take(8)
+            .joinToString(" OR ")
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/data/repository/CampaignRepository.kt =====
+
+
+===== FILE: app/src/main/java/com/example/data/repository/ProviderKeyRepository.kt =====
+package com.example.data.repository
+
+import com.example.data.db.dao.ProviderDao
+import com.example.data.db.entities.LlmCallLogEntity
+import com.example.data.db.entities.ProviderKeyEntity
+import com.example.data.security.EncryptedSecret
+import com.example.data.security.SecretVault
+import com.example.domain.llm.ProviderKeyStore
+import com.example.domain.llm.ProviderType
+import com.example.domain.llm.ProviderUrlPolicy
+import com.example.domain.llm.RoutableProviderKey
+import com.example.domain.llm.RouterCallLogEntry
+import com.example.domain.llm.TaskRole
+import com.example.domain.llm.UrlValidationResult
+import kotlinx.coroutines.flow.Flow
+import java.util.UUID
+
+class ProviderKeyRepository(
+    private val providerDao: ProviderDao,
+    private val vault: SecretVault,
+) : ProviderKeyStore {
+
+    fun observeAllKeys(): Flow<List<ProviderKeyEntity>> = providerDao.observeProviderKeys()
+
+    fun observeCallLogs(limit: Int = 100): Flow<List<LlmCallLogEntity>> = providerDao.observeCallLogs(limit)
+
+    suspend fun saveKey(
+        id: String = UUID.randomUUID().toString(),
+        providerType: ProviderType,
+        label: String,
+        baseUrl: String,
+        allowLocalHttp: Boolean,
+        plaintextApiKey: String,
+        modelId: String,
+        narrationPriority: Int,
+        maintenancePriority: Int,
+    ): Result<ProviderKeyEntity> {
+        val urlCheck = ProviderUrlPolicy.validate(baseUrl, allowLocalHttp)
+        if (urlCheck is UrlValidationResult.Rejected) {
+            return Result.failure(IllegalArgumentException(urlCheck.reasonPtBr))
+        }
+        val normalizedUrl = (urlCheck as UrlValidationResult.Valid).normalizedBaseUrl
+        val trimmedKey = plaintextApiKey.trim()
+        val trimmedModel = modelId.trim()
+        val trimmedLabel = label.trim()
+        val encrypted = vault.encrypt(trimmedKey)
+        val entity = ProviderKeyEntity(
+            id = id,
+            providerType = providerType.name,
+            label = trimmedLabel.ifBlank { providerType.displayName },
+            baseUrl = normalizedUrl,
+            allowLocalHttp = allowLocalHttp,
+            encryptedApiKeyB64 = encrypted.ciphertextB64,
+            ivB64 = encrypted.ivB64,
+            defaultModelId = trimmedModel.ifBlank { providerType.defaultNarrationModel },
+            narrationPriority = narrationPriority,
+            maintenancePriority = maintenancePriority,
+            isEnabled = true,
+            disabledReason = null,
+            cooldownUntilEpochMs = 0L,
+            consecutiveFailures = 0,
+            createdAtEpochMs = System.currentTimeMillis(),
+        )
+        providerDao.upsertProviderKey(entity)
+        return Result.success(entity)
+    }
+
+    suspend fun deleteKey(id: String) {
+        providerDao.deleteProviderKey(id)
+    }
+
+    suspend fun setKeyEnabled(id: String, enabled: Boolean) {
+        val existing = providerDao.getProviderKey(id) ?: return
+        providerDao.upsertProviderKey(
+            existing.copy(
+                isEnabled = enabled,
+                disabledReason = if (enabled) null else existing.disabledReason,
+                cooldownUntilEpochMs = if (enabled) 0L else existing.cooldownUntilEpochMs,
+                consecutiveFailures = if (enabled) 0 else existing.consecutiveFailures,
+            )
+        )
+    }
+
+    suspend fun updateKeyPriorities(
+        id: String,
+        narrationPriority: Int,
+        maintenancePriority: Int,
+    ) {
+        val existing = providerDao.getProviderKey(id) ?: return
+        providerDao.upsertProviderKey(
+            existing.copy(
+                narrationPriority = narrationPriority.coerceAtLeast(1),
+                maintenancePriority = maintenancePriority.coerceAtLeast(1),
+            )
+        )
+    }
+
+    suspend fun updateKeyModel(id: String, modelId: String) {
+        val trimmed = modelId.trim()
+        if (trimmed.isBlank()) return
+        val existing = providerDao.getProviderKey(id) ?: return
+        providerDao.upsertProviderKey(
+            existing.copy(
+                defaultModelId = trimmed,
+                cooldownUntilEpochMs = 0L,
+                consecutiveFailures = 0,
+                disabledReason = null,
+                isEnabled = true,
+            )
+        )
+    }
+
+    override suspend fun listKeysForTask(taskRole: TaskRole): List<RoutableProviderKey> {
+        val entities = if (taskRole.usesMaintenanceList) {
+            providerDao.getEnabledKeysForMaintenance()
+        } else {
+            providerDao.getEnabledKeysForNarration()
+        }
+        return entities.mapNotNull { entity ->
+            val type = ProviderType.entries.firstOrNull { it.name == entity.providerType } ?: return@mapNotNull null
+            val decrypted = try {
+                vault.decrypt(EncryptedSecret(entity.encryptedApiKeyB64, entity.ivB64))
+            } catch (_: Throwable) {
+                return@mapNotNull null
+            }
+            RoutableProviderKey(
+                id = entity.id,
+                providerType = type,
+                label = entity.label,
+                baseUrl = entity.baseUrl,
+                allowLocalHttp = entity.allowLocalHttp,
+                apiKeyPlaintext = decrypted,
+                modelId = entity.defaultModelId,
+                narrationPriority = entity.narrationPriority,
+                maintenancePriority = entity.maintenancePriority,
+                isEnabled = entity.isEnabled,
+                cooldownUntilEpochMs = entity.cooldownUntilEpochMs,
+                consecutiveFailures = entity.consecutiveFailures,
+            )
+        }
+    }
+
+    override suspend fun markCooldown(keyId: String, cooldownUntilEpochMs: Long, consecutiveFailures: Int) {
+        val existing = providerDao.getProviderKey(keyId) ?: return
+        providerDao.upsertProviderKey(
+            existing.copy(
+                cooldownUntilEpochMs = cooldownUntilEpochMs,
+                consecutiveFailures = consecutiveFailures,
+            )
+        )
+    }
+
+    override suspend fun disableKey(keyId: String, reasonPtBr: String) {
+        val existing = providerDao.getProviderKey(keyId) ?: return
+        providerDao.upsertProviderKey(
+            existing.copy(
+                isEnabled = false,
+                disabledReason = reasonPtBr,
+            )
+        )
+    }
+
+    override suspend fun resetHealth(keyId: String) {
+        val existing = providerDao.getProviderKey(keyId) ?: return
+        if (existing.consecutiveFailures != 0 || existing.cooldownUntilEpochMs != 0L) {
+            providerDao.upsertProviderKey(
+                existing.copy(
+                    consecutiveFailures = 0,
+                    cooldownUntilEpochMs = 0L,
+                )
+            )
+        }
+    }
+
+    override suspend fun recordCallLog(entry: RouterCallLogEntry) {
+        providerDao.insertCallLog(
+            LlmCallLogEntity(
+                id = entry.id,
+                campaignId = entry.campaignId,
+                sessionId = entry.sessionId,
+                turnId = entry.turnId,
+                taskRole = entry.taskRole.name,
+                providerId = entry.providerId,
+                modelId = entry.modelId,
+                keyAlias = entry.keyAlias,
+                promptTokensEstimated = entry.promptTokensEstimated,
+                promptTokensActual = entry.promptTokensActual,
+                completionTokensActual = entry.completionTokensActual,
+                cachedTokensActual = entry.cachedTokensActual,
+                latencyMs = entry.latencyMs,
+                estimatedCostUsd = entry.estimatedCostUsd,
+                status = entry.status,
+                errorDetail = entry.errorDetail,
+                createdAtEpochMs = entry.createdAtEpochMs,
+            )
+        )
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/data/repository/ProviderKeyRepository.kt =====
+
+
+===== FILE: app/src/main/java/com/example/data/security/SecretVault.kt =====
+package com.example.data.security
+
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+data class EncryptedSecret(
+    val ciphertextB64: String,
+    val ivB64: String,
+)
+
+interface SecretVault {
+    fun encrypt(plaintext: String): EncryptedSecret
+    fun decrypt(secret: EncryptedSecret): String
+}
+
+class AndroidKeystoreVault(
+    private val keyAlias: String = "grimorio_provider_api_keys_v1",
+) : SecretVault {
+
+    override fun encrypt(plaintext: String): EncryptedSecret {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        val encrypted = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+        return EncryptedSecret(
+            ciphertextB64 = Base64.encodeToString(encrypted, Base64.NO_WRAP),
+            ivB64 = Base64.encodeToString(cipher.iv, Base64.NO_WRAP),
+        )
+    }
+
+    override fun decrypt(secret: EncryptedSecret): String {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        val iv = Base64.decode(secret.ivB64, Base64.NO_WRAP)
+        val ciphertext = Base64.decode(secret.ciphertextB64, Base64.NO_WRAP)
+        cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+        return String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+    }
+
+    private fun getOrCreateKey(): SecretKey {
+        val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+        val existing = keyStore.getKey(keyAlias, null) as? SecretKey
+        if (existing != null) return existing
+
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+        val spec = KeyGenParameterSpec.Builder(
+            keyAlias,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        generator.init(spec)
+        return generator.generateKey()
+    }
+
+    companion object {
+        private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
+        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val GCM_TAG_BITS = 128
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/data/security/SecretVault.kt =====

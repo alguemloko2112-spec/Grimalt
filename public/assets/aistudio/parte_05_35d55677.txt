@@ -1,0 +1,1844 @@
+[PARTE 5 DE 10 - projeto Grimorio]
+
+===== FILE: app/src/main/java/com/example/domain/orchestrator/TurnOrchestrator.kt =====
+package com.example.domain.orchestrator
+
+import com.example.data.db.GrimorioDatabase
+import com.example.data.db.entities.CampaignEntity
+import com.example.data.db.entities.FactEntity
+import com.example.data.db.entities.RollLogEntity
+import com.example.data.prefs.AppPreferencesDataStore
+import com.example.data.prefs.CostTier
+import com.example.data.repository.CampaignRepository
+import com.example.domain.context.ContextBuilder
+import com.example.domain.context.ContextClockEntry
+import com.example.domain.context.ContextInput
+import com.example.domain.context.ContextRelationEntry
+import com.example.domain.context.ContextSummaryEntry
+import com.example.domain.context.ContextTurnEntry
+import com.example.domain.context.LorebookCandidate
+import com.example.domain.context.ProviderCapabilityProfile
+import com.example.domain.context.TokenBudgetConfig
+import com.example.domain.dice.AdvantageMode
+import com.example.domain.dice.DiceEngine
+import com.example.domain.facts.CanonicalFact
+import com.example.domain.facts.FactInvariantChecker
+import com.example.domain.facts.FactStatus
+import com.example.domain.facts.FactVisibility
+import com.example.domain.llm.ChatTurnMessage
+import com.example.domain.llm.LlmRequestPayload
+import com.example.domain.llm.LlmResponse
+import com.example.domain.llm.ModelCapabilities
+import com.example.domain.llm.ProviderRouter
+import com.example.domain.llm.RouterOutcome
+import com.example.domain.llm.TaskRole
+import com.example.domain.protocol.PROTOCOL_DELIMITER
+import com.example.domain.protocol.ParsedMasterResponse
+import com.example.domain.protocol.ProtocolValidationResult
+import com.example.domain.protocol.ProtocolValidator
+import com.example.domain.protocol.ReasoningStripper
+import com.example.domain.protocol.RollRequestDto
+import com.example.domain.rules.InventoryEntry
+import com.example.domain.rules.RuleModuleFlag
+import com.example.domain.rules.RulesEngine
+import com.example.domain.rules.RulesetLoader
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
+import kotlinx.coroutines.flow.first
+import java.util.UUID
+
+class TurnOrchestrator(
+    private val db: GrimorioDatabase,
+    private val campaignRepository: CampaignRepository,
+    private val preferencesDataStore: AppPreferencesDataStore,
+    private val providerRouter: ProviderRouter,
+    private val contextBuilder: ContextBuilder,
+    private val protocolValidator: ProtocolValidator,
+    private val factInvariantChecker: FactInvariantChecker,
+    private val rulesetLoader: RulesetLoader,
+    private val diceEngine: DiceEngine,
+    private val moshi: Moshi,
+    private val maintenanceCoordinator: MaintenanceCoordinator? = null,
+) {
+    private val deltaApplier = DeltaApplier(factInvariantChecker, moshi)
+    private val stringListAdapter = moshi.adapter<List<String>>(
+        Types.newParameterizedType(List::class.java, String::class.java)
+    )
+    private val intListAdapter = moshi.adapter<List<Int>>(
+        Types.newParameterizedType(List::class.java, Integer::class.javaObjectType)
+    )
+
+    suspend fun submitPlayerAction(
+        campaignId: String,
+        playerAction: String,
+        injectedOracleNote: String? = null,
+        onNarrationStream: ((String) -> Unit)? = null,
+    ): TurnStepResult {
+        val trimmedAction = playerAction.trim()
+        if (trimmedAction.isEmpty()) {
+            return TurnStepResult.DeferredFailure("Escreva uma ação antes de enviar.", emptyList())
+        }
+
+        // Persist pending action immediately so app kill/network loss never loses player input
+        preferencesDataStore.savePendingAction(campaignId, trimmedAction)
+
+        val prefs = preferencesDataStore.preferences.first()
+        val campaign = db.campaignDao().getCampaign(campaignId)
+            ?: return TurnStepResult.DeferredFailure("Campanha não encontrada.", emptyList())
+
+        val activeSession = db.campaignDao().getActiveSession(campaignId)
+            ?: campaignRepository.createInitialSession(campaignId, 1, "Sessão 1")
+
+        if (activeSession.estimatedCostUsd >= prefs.sessionSpendingCapUsd) {
+            return TurnStepResult.DeferredFailure(
+                errorPtBr = "Limite de gasto da sessão atingido (US$ ${"%.2f".format(prefs.sessionSpendingCapUsd)}).",
+                warnings = emptyList(),
+                spendingCapReached = true,
+            )
+        }
+
+        val nextTurnIndex = db.campaignDao().getLatestActiveTurnIndex(campaignId) + 1
+        val snapshot = loadContextSnapshot(
+            campaign = campaign,
+            nextTurnIndex = nextTurnIndex,
+            playerAction = trimmedAction,
+            narrationWordLimit = prefs.narrationWordLimit,
+            injectedOracleNote = injectedOracleNote,
+        )
+
+        val streamAccumulator = StringBuilder()
+        val firstOutcome = providerRouter.execute(
+            campaignId = campaignId,
+            sessionId = activeSession.id,
+            turnId = null,
+            taskRole = TaskRole.NARRATION,
+            onStreamDelta = onNarrationStream?.let { emit ->
+                { delta: String ->
+                    streamAccumulator.append(delta)
+                    val clean = extractStreamableProse(streamAccumulator.toString())
+                    if (clean.isNotEmpty()) emit(clean)
+                }
+            },
+        ) { caps, shrinkFactor ->
+            buildLlmPayload(
+                snapshot = snapshot,
+                taskRole = TaskRole.NARRATION,
+                tier = prefs.costTier,
+                caps = caps,
+                shrinkFactor = shrinkFactor,
+                extraUserAppendix = null,
+            )
+        }
+
+        val llmResponse = when (firstOutcome) {
+            is RouterOutcome.AllFailed -> {
+                return TurnStepResult.DeferredFailure(
+                    errorPtBr = firstOutcome.lastErrorPtBr,
+                    warnings = firstOutcome.warnings,
+                )
+            }
+            is RouterOutcome.Success -> firstOutcome.response
+        }
+
+        val validated = validateWithRepairAndScribe(
+            campaignId = campaignId,
+            sessionId = activeSession.id,
+            rawText = llmResponse.text,
+        ) ?: return TurnStepResult.DeferredFailure(
+            errorPtBr = "Não foi possível validar o retorno estruturado do mestre.",
+            warnings = emptyList(),
+        )
+
+        val providerSwitched = campaign.lastProviderId != null && campaign.lastProviderId != llmResponse.providerId
+
+        // If AI requested rolls, either auto-roll or pause for player tap
+        if (validated.payload.rolls.isNotEmpty()) {
+            val rulesEngine = buildRulesEngine(campaign)
+            val sheet = deltaApplier.toSheetState(
+                db.characterDao().getPlayerCharacter(campaignId)
+                    ?: return TurnStepResult.DeferredFailure("Ficha do personagem não encontrada.", emptyList())
+            )
+            val pendingRequests = validated.payload.rolls.map { req ->
+                val (mod, forcedDisadv) = rulesEngine.computeCheckModifier(sheet, req.stat, req.skill)
+                val reqAdv = parseAdvantage(req.adv)
+                val finalAdv = when {
+                    reqAdv == AdvantageMode.ADVANTAGE && forcedDisadv -> AdvantageMode.NORMAL
+                    forcedDisadv -> AdvantageMode.DISADVANTAGE
+                    else -> reqAdv
+                }
+                val expr = if (mod >= 0) "1d20+$mod" else "1d20$mod"
+                PendingRollRequest(req, expr, finalAdv)
+            }
+
+            val pendingSession = PendingRollSession(
+                campaignId = campaignId,
+                sessionId = activeSession.id,
+                turnIndex = nextTurnIndex,
+                playerAction = trimmedAction,
+                initialNarration = validated.narration,
+                providerSwitched = providerSwitched,
+                pendingRolls = pendingRequests,
+            )
+
+            return if (prefs.autoRollDice) {
+                resolveRollsAndCommit(pendingSession)
+            } else {
+                TurnStepResult.AwaitingPlayerRolls(
+                    pending = pendingSession,
+                    providerLabel = "${llmResponse.providerType.displayName} (${llmResponse.modelId})",
+                )
+            }
+        }
+
+        // Single-call path (no rolls needed)
+        return commitValidatedTurn(
+            campaign = campaign,
+            sessionId = activeSession.id,
+            turnIndex = nextTurnIndex,
+            playerAction = trimmedAction,
+            parsed = validated,
+            llmMeta = llmResponse,
+            resolvedRolls = emptyList(),
+        )
+    }
+
+    suspend fun resolveRollsAndCommit(
+        pendingSession: PendingRollSession,
+        preRolledEntries: List<ResolvedRollEntry>? = null,
+        onNarrationStream: ((String) -> Unit)? = null,
+    ): TurnStepResult {
+        val campaign = db.campaignDao().getCampaign(pendingSession.campaignId)
+            ?: return TurnStepResult.DeferredFailure("Campanha não encontrada.", emptyList())
+        val playerChar = db.characterDao().getPlayerCharacter(pendingSession.campaignId)
+            ?: return TurnStepResult.DeferredFailure("Ficha do personagem não encontrada.", emptyList())
+        val prefs = preferencesDataStore.preferences.first()
+        val rulesEngine = buildRulesEngine(campaign)
+        val sheet = deltaApplier.toSheetState(playerChar)
+        val nowMs = System.currentTimeMillis()
+
+        val resolved = preRolledEntries ?: pendingSession.pendingRolls.map { req ->
+            val outcome = rulesEngine.rollCheck(
+                sheet = sheet,
+                statCode = req.request.stat,
+                skillId = req.request.skill,
+                dc = req.request.dc,
+                requestedAdvantage = req.advantageMode,
+            )
+            val log = RollLogEntity(
+                id = UUID.randomUUID().toString(),
+                campaignId = campaign.id,
+                turnId = null,
+                turnIndex = pendingSession.turnIndex,
+                requestId = req.request.id,
+                kind = req.request.kind,
+                expression = outcome.rollResult.expression,
+                individualRollsJson = intListAdapter.toJson(outcome.rollResult.outcomes.map { it.value }),
+                modifier = outcome.modifierApplied,
+                total = outcome.rollResult.total,
+                dc = outcome.dc,
+                success = outcome.success,
+                advantageMode = req.advantageMode.name,
+                reason = req.request.why,
+                createdAtEpochMs = nowMs,
+            )
+            ResolvedRollEntry(req.request, outcome, log)
+        }
+
+        val rollsSummary = buildString {
+            appendLine("Resultados reais rolados pelo aplicativo (NÃO invente outros números):")
+            resolved.forEach { entry ->
+                val diceVals = entry.outcome.rollResult.outcomes.joinToString(",") { it.value.toString() }
+                val verdict = when (entry.outcome.success) {
+                    true -> "SUCESSO"
+                    false -> "FALHA"
+                    null -> "RESULTADO"
+                }
+                val dcStr = entry.outcome.dc?.let { " vs CD $it" }.orEmpty()
+                appendLine("- [${entry.request.id}] ${entry.request.why}: dados=[$diceVals] mod=${entry.outcome.modifierApplied} total=${entry.outcome.rollResult.total}$dcStr -> $verdict")
+            }
+            appendLine()
+            appendLine("Narração inicial antes das rolagens:")
+            appendLine(pendingSession.initialNarration)
+            appendLine()
+            appendLine("Agora narre APENAS o desfecho a partir desses resultados e emita $PROTOCOL_DELIMITER com deltas e suggestions (com rolls: []).")
+        }
+
+        val snapshot = loadContextSnapshot(
+            campaign = campaign,
+            nextTurnIndex = pendingSession.turnIndex,
+            playerAction = pendingSession.playerAction,
+            narrationWordLimit = prefs.narrationWordLimit,
+            injectedOracleNote = null,
+        )
+
+        val streamAccumulator = StringBuilder()
+        val secondOutcome = providerRouter.execute(
+            campaignId = campaign.id,
+            sessionId = pendingSession.sessionId,
+            turnId = null,
+            taskRole = TaskRole.OUTCOME,
+            onStreamDelta = onNarrationStream?.let { emit ->
+                { delta: String ->
+                    streamAccumulator.append(delta)
+                    val clean = extractStreamableProse(streamAccumulator.toString())
+                    if (clean.isNotEmpty()) emit(clean)
+                }
+            },
+        ) { caps, shrinkFactor ->
+            buildLlmPayload(
+                snapshot = snapshot,
+                taskRole = TaskRole.OUTCOME,
+                tier = prefs.costTier,
+                caps = caps,
+                shrinkFactor = shrinkFactor,
+                extraUserAppendix = rollsSummary,
+            )
+        }
+
+        val llmResponse = when (secondOutcome) {
+            is RouterOutcome.AllFailed -> {
+                return TurnStepResult.DeferredFailure(secondOutcome.lastErrorPtBr, secondOutcome.warnings)
+            }
+            is RouterOutcome.Success -> secondOutcome.response
+        }
+
+        val validated = validateWithRepairAndScribe(
+            campaignId = campaign.id,
+            sessionId = pendingSession.sessionId,
+            rawText = llmResponse.text,
+        ) ?: return TurnStepResult.DeferredFailure(
+            errorPtBr = "Não foi possível validar o desfecho estruturado.",
+            warnings = emptyList(),
+        )
+
+        return commitValidatedTurn(
+            campaign = campaign,
+            sessionId = pendingSession.sessionId,
+            turnIndex = pendingSession.turnIndex,
+            playerAction = pendingSession.playerAction,
+            parsed = validated,
+            llmMeta = llmResponse,
+            resolvedRolls = resolved,
+        )
+    }
+
+    suspend fun regenerateLastTurnKeepingRolls(campaignId: String): TurnStepResult {
+        val latestIndex = db.campaignDao().getLatestActiveTurnIndex(campaignId)
+        if (latestIndex <= 0) {
+            return TurnStepResult.DeferredFailure("Nenhum turno ativo para regenerar.", emptyList())
+        }
+        val lastTurn = db.campaignDao().getRecentActiveTurns(campaignId, 1).firstOrNull()
+            ?: return TurnStepResult.DeferredFailure("Último turno não encontrado.", emptyList())
+        val existingRolls = db.characterDao().observeRecentRolls(campaignId, 20).first()
+            .filter { it.turnId == lastTurn.id || it.turnIndex == lastTurn.turnIndex }
+
+        campaignRepository.rewindToTurn(campaignId, latestIndex - 1)
+
+        return if (existingRolls.isEmpty()) {
+            submitPlayerAction(campaignId, lastTurn.playerAction)
+        } else {
+            val resolvedReuse = existingRolls.map { log ->
+                val diceVals = try {
+                    intListAdapter.fromJson(log.individualRollsJson).orEmpty()
+                } catch (_: Throwable) {
+                    listOf(log.total - log.modifier)
+                }
+                val rollResult = com.example.domain.dice.DiceRollResult(
+                    expression = log.expression,
+                    advantageMode = parseAdvantage(log.advantageMode),
+                    outcomes = diceVals.map { com.example.domain.dice.DieOutcome(20, it) },
+                    flatModifier = log.modifier,
+                    total = log.total,
+                    isNatural20 = diceVals.firstOrNull() == 20,
+                    isNatural1 = diceVals.firstOrNull() == 1,
+                )
+                val req = RollRequestDto(
+                    id = log.requestId,
+                    kind = log.kind,
+                    stat = null,
+                    skill = null,
+                    dc = log.dc,
+                    adv = log.advantageMode,
+                    why = log.reason,
+                )
+                ResolvedRollEntry(
+                    request = req,
+                    outcome = com.example.domain.rules.CheckOutcome(
+                        rollResult = rollResult,
+                        modifierApplied = log.modifier,
+                        dc = log.dc,
+                        success = log.success,
+                        margin = log.dc?.let { log.total - it },
+                    ),
+                    logEntity = log.copy(id = UUID.randomUUID().toString(), turnId = null),
+                )
+            }
+            val pending = PendingRollSession(
+                campaignId = campaignId,
+                sessionId = lastTurn.sessionId,
+                turnIndex = latestIndex,
+                playerAction = lastTurn.playerAction,
+                initialNarration = "(Regenerando resposta mantendo as rolagens já feitas)",
+                providerSwitched = false,
+                pendingRolls = emptyList(),
+            )
+            resolveRollsAndCommit(pending, preRolledEntries = resolvedReuse)
+        }
+    }
+
+    private suspend fun commitValidatedTurn(
+        campaign: CampaignEntity,
+        sessionId: String,
+        turnIndex: Int,
+        playerAction: String,
+        parsed: ParsedMasterResponse,
+        llmMeta: LlmResponse,
+        resolvedRolls: List<ResolvedRollEntry>,
+    ): TurnStepResult {
+        val nowMs = System.currentTimeMillis()
+        val playerChar = db.characterDao().getPlayerCharacter(campaign.id)
+        val inventory = playerChar?.let { db.characterDao().getInventoryForCharacter(it.id) }.orEmpty()
+        val activeFacts = loadCanonicalFacts(campaign.id)
+        val entities = db.worldDao().getEntities(campaign.id)
+        val clocks = db.worldDao().getActiveClocks(campaign.id)
+        val relations = db.worldDao().getRelations(campaign.id)
+        val rulesEngine = buildRulesEngine(campaign)
+
+        val (bundle, invariantWarnings) = deltaApplier.buildCommittedBundle(
+            campaign = campaign,
+            sessionId = sessionId,
+            turnIndex = turnIndex,
+            playerAction = playerAction,
+            parsed = parsed,
+            llmMeta = llmMeta,
+            playerCharacter = playerChar,
+            currentInventory = inventory,
+            activeFacts = activeFacts,
+            entities = entities,
+            clocks = clocks,
+            relations = relations,
+            rulesEngine = rulesEngine,
+            resolvedRolls = resolvedRolls,
+            nowMs = nowMs,
+        )
+
+        campaignRepository.commitTurnAtomically(bundle)
+
+        // Update session token/cost accumulator
+        db.campaignDao().getActiveSession(campaign.id)?.let { session ->
+            db.campaignDao().upsertSession(
+                session.copy(
+                    totalTokens = session.totalTokens + llmMeta.promptTokens + llmMeta.completionTokens,
+                    estimatedCostUsd = session.estimatedCostUsd + llmMeta.estimatedCostUsd,
+                )
+            )
+        }
+
+        preferencesDataStore.clearPendingAction()
+
+        // Step 8: background maintenance triggers on scene end or window overflow
+        if (parsed.payload.scene.end || turnIndex % 10 == 0) {
+            maintenanceCoordinator?.scheduleCompactionIfNeeded(
+                campaignId = campaign.id,
+                sessionId = sessionId,
+                sceneEnded = parsed.payload.scene.end,
+                sceneSummaryHint = parsed.payload.scene.summary,
+                currentTurnIndex = turnIndex,
+            )
+        }
+
+        return TurnStepResult.Committed(
+            turnIndex = turnIndex,
+            narration = parsed.narration,
+            suggestions = parsed.payload.suggestions,
+            rollsExecuted = resolvedRolls,
+            providerLabel = llmMeta.providerType.displayName,
+            modelId = llmMeta.modelId,
+            totalTokens = llmMeta.promptTokens + llmMeta.completionTokens,
+            latencyMs = llmMeta.latencyMs,
+            warnings = invariantWarnings,
+            sceneEnded = parsed.payload.scene.end,
+        )
+    }
+
+    private suspend fun validateWithRepairAndScribe(
+        campaignId: String,
+        sessionId: String,
+        rawText: String,
+    ): ParsedMasterResponse? {
+        when (val first = protocolValidator.parseAndValidate(rawText)) {
+            is ProtocolValidationResult.Valid -> return first.response
+            is ProtocolValidationResult.Invalid -> {
+                // Attempt 1 repair call
+                val repairPrompt = protocolValidator.buildRepairPrompt(first)
+                val repairRes = providerRouter.execute(campaignId, sessionId, null, TaskRole.REPAIR) { _, _ ->
+                    LlmRequestPayload(
+                        taskRole = TaskRole.REPAIR,
+                        systemPromptPrefix = "Você corrige apenas o formato JSON estruturado mantendo a narração.",
+                        dynamicMemoryContext = "",
+                        historyMessages = emptyList(),
+                        userPrompt = "${first.narrationOnly}\n\n$repairPrompt",
+                        maxOutputTokens = 700,
+                        temperature = 0.2,
+                    )
+                }
+                if (repairRes is RouterOutcome.Success) {
+                    val reparsed = protocolValidator.parseAndValidate(repairRes.response.text)
+                    if (reparsed is ProtocolValidationResult.Valid) return reparsed.response
+                }
+
+                // Plan B: cheap Scribe extracts structured state from narration
+                val scribePrompt = """
+                    Extraia o bloco estruturado a partir desta narração de RPG.
+                    Mantenha a narração intacta antes de $PROTOCOL_DELIMITER e gere o JSON válido depois.
+                    Narração:
+                    ${first.narrationOnly}
+                """.trimIndent()
+                val scribeRes = providerRouter.execute(campaignId, sessionId, null, TaskRole.SCRIBE) { _, _ ->
+                    LlmRequestPayload(
+                        taskRole = TaskRole.SCRIBE,
+                        systemPromptPrefix = "Você é o Escriba. Converta a narração no protocolo exato separado por $PROTOCOL_DELIMITER.",
+                        dynamicMemoryContext = "",
+                        historyMessages = emptyList(),
+                        userPrompt = scribePrompt,
+                        maxOutputTokens = 600,
+                        temperature = 0.1,
+                    )
+                }
+                if (scribeRes is RouterOutcome.Success) {
+                    val scribed = protocolValidator.parseAndValidate(scribeRes.response.text)
+                    if (scribed is ProtocolValidationResult.Valid) return scribed.response
+                }
+
+                // Safe fallback if model returned prose only without state changes
+                if (first.narrationOnly.isNotBlank()) {
+                    return ParsedMasterResponse(
+                        narration = first.narrationOnly,
+                        payload = com.example.domain.protocol.StructuredTurnPayload(),
+                        rawJson = "{}",
+                    )
+                }
+                return null
+            }
+        }
+    }
+
+    private suspend fun loadContextSnapshot(
+        campaign: CampaignEntity,
+        nextTurnIndex: Int,
+        playerAction: String,
+        narrationWordLimit: Int,
+        injectedOracleNote: String?,
+    ): ContextInput {
+        val playerChar = db.characterDao().getPlayerCharacter(campaign.id)
+        val sheet = playerChar?.let { deltaApplier.toSheetState(it) }
+            ?: com.example.domain.rules.CharacterSheetState(
+                id = "temp",
+                name = "Aventureiro",
+                level = 1,
+                hpCurrent = 12,
+                hpMax = 12,
+                baseDefense = 10,
+                stressCurrent = 0,
+                stressMax = 10,
+                attributes = mapOf("FOR" to 10, "DES" to 10, "CON" to 10, "INT" to 10, "SAB" to 10, "CAR" to 10),
+                proficientSkills = emptySet(),
+                wounds = emptyList(),
+                conditions = emptySet(),
+                gold = 0,
+            )
+        val inventory = playerChar?.let { db.characterDao().getInventoryForCharacter(it.id) }.orEmpty()
+            .map { InventoryEntry(it.id, it.name, it.quantity, it.unitWeight) }
+        val activeFacts = loadCanonicalFacts(campaign.id)
+        val entities = db.worldDao().getEntities(campaign.id)
+        val ftsScores = campaignRepository.searchEntityScores(campaign.id, playerAction)
+        val loreCandidates = entities.map { rec ->
+            LorebookCandidate(
+                id = rec.id,
+                kind = rec.kind,
+                name = rec.name,
+                summaryCard = rec.cardJson.take(240),
+                ftsRelevance = ftsScores[rec.id] ?: 0.0,
+                lastSeenTurnIndex = rec.lastSeenTurnIndex,
+                importance = rec.importance,
+                isPinned = rec.isPinned,
+                isAlive = rec.isAlive,
+                aliases = campaignRepository.parseJsonStringList(rec.aliasesJson),
+            )
+        }
+        val clocks = db.worldDao().getActiveClocks(campaign.id).map {
+            ContextClockEntry(it.id, it.title, it.currentSegments, it.maxSegments, it.visibility)
+        }
+        val relations = db.worldDao().getRelations(campaign.id).map {
+            ContextRelationEntry(it.npcEntityId, it.npcName, it.attitudeScore, it.trustNotes)
+        }
+        val summaries = (
+            db.campaignDao().getLatestSummariesByTier(campaign.id, "CAMPAIGN", 1) +
+                db.campaignDao().getLatestSummariesByTier(campaign.id, "SESSION", 2) +
+                db.campaignDao().getLatestSummariesByTier(campaign.id, "SCENE", 3)
+            ).map {
+            ContextSummaryEntry(
+                tier = it.tier,
+                fromTurn = it.fromTurnIndex,
+                toTurn = it.toTurnIndex,
+                text = it.content,
+                openHooks = campaignRepository.parseJsonStringList(it.openHooksJson),
+            )
+        }
+        val recentTurns = db.campaignDao().getRecentActiveTurns(campaign.id, 12)
+            .sortedBy { it.turnIndex }
+            .map { ContextTurnEntry(it.turnIndex, it.playerAction, it.narration) }
+
+        val enabledModules = campaignRepository.parseJsonStringList(campaign.enabledRuleModulesJson)
+        val linesAndVeils = campaignRepository.parseJsonStringList(campaign.linesAndVeilsJson)
+        val activeParticipantIds = entities
+            .filter { it.kind == "NPC" && it.lastSeenTurnIndex >= (nextTurnIndex - 3).coerceAtLeast(0) }
+            .map { it.id }
+            .toSet()
+
+        return ContextInput(
+            campaignTitle = campaign.title,
+            genreTone = campaign.genreTone,
+            lethalityLevel = campaign.lethalityLevel,
+            playStyle = campaign.playStyle,
+            linesAndVeils = linesAndVeils,
+            campaignBible = campaign.campaignBible,
+            styleGuide = campaign.styleGuide,
+            activeRuleModulesLabel = enabledModules.joinToString(", "),
+            narrationWordLimit = narrationWordLimit,
+            currentTurnIndex = nextTurnIndex,
+            worldTimeFormatted = formatWorldTime(campaign.worldTimeMinutes),
+            currentLocationId = campaign.currentLocationId,
+            currentLocationName = campaign.currentLocationName,
+            sceneParticipantIds = activeParticipantIds,
+            playerAction = playerAction,
+            playerSheet = sheet,
+            inventory = inventory,
+            combatState = null,
+            activeClocks = clocks,
+            relations = relations,
+            canonicalFacts = activeFacts,
+            loreCandidates = loreCandidates,
+            summaries = summaries,
+            recentTurns = recentTurns,
+            injectedRandomnessNote = injectedOracleNote,
+            providerSwitched = campaign.lastProviderId != null,
+        )
+    }
+
+    private fun buildLlmPayload(
+        snapshot: ContextInput,
+        taskRole: TaskRole,
+        tier: CostTier,
+        caps: ModelCapabilities,
+        shrinkFactor: Double,
+        extraUserAppendix: String?,
+    ): LlmRequestPayload {
+        val maxInput = (tier.inputBudgetTokens * shrinkFactor).toInt().coerceAtLeast(1_200)
+        val built = contextBuilder.build(
+            input = snapshot,
+            budget = TokenBudgetConfig(maxInputTokens = maxInput),
+            capabilities = ProviderCapabilityProfile(
+                maxContextTokens = caps.maxContextTokens,
+                maxOutputTokens = caps.maxOutputTokens,
+                supportsSystemRole = caps.supportsSystemRole,
+                supportsPromptCacheControl = caps.supportsPromptCacheControl,
+            ),
+        )
+        val userPrompt = if (extraUserAppendix.isNullOrBlank()) {
+            built.userActionMessage
+        } else {
+            "${built.userActionMessage}\n\n$extraUserAppendix"
+        }
+        val dynamic = listOf(built.dynamicStateAndMemory, built.recentTurnsBlock)
+            .filter { it.isNotBlank() }
+            .joinToString("\n\n")
+
+        return LlmRequestPayload(
+            taskRole = taskRole,
+            systemPromptPrefix = built.stableSystemPrefix,
+            dynamicMemoryContext = dynamic,
+            historyMessages = emptyList(),
+            userPrompt = userPrompt,
+            maxOutputTokens = tier.maxOutputTokens.coerceAtMost(caps.maxOutputTokens),
+            temperature = if (taskRole == TaskRole.OUTCOME) 0.65 else 0.80,
+        )
+    }
+
+    private suspend fun loadCanonicalFacts(campaignId: String): List<CanonicalFact> {
+        return db.worldDao().getActiveFacts(campaignId).map { entity: FactEntity ->
+            CanonicalFact(
+                id = entity.id,
+                subject = entity.subject,
+                predicate = entity.predicate,
+                objectValue = entity.objectValue,
+                importance = entity.importance,
+                visibility = if (entity.visibility == FactVisibility.DM_ONLY.name) {
+                    FactVisibility.DM_ONLY
+                } else {
+                    FactVisibility.PLAYER_KNOWN
+                },
+                knownBy = campaignRepository.parseJsonStringList(entity.knownByJson).toSet(),
+                status = if (entity.status == FactStatus.SUPERSEDED.name) {
+                    FactStatus.SUPERSEDED
+                } else {
+                    FactStatus.ACTIVE
+                },
+                supersedesFactId = entity.supersedesFactId,
+                supersedeReason = entity.supersedeReason,
+                originTurnIndex = entity.originTurnIndex,
+            )
+        }
+    }
+
+    private suspend fun buildRulesEngine(campaign: CampaignEntity): RulesEngine {
+        val packEntity = db.characterDao().getRulesetPack(campaign.rulesetPackId)
+        val ruleset = packEntity?.let {
+            val res = rulesetLoader.parseAndValidate(it.jsonContent)
+            (res as? com.example.domain.rules.RulesetLoadResult.Success)?.ruleset
+        } ?: rulesetLoader.loadDefault()
+        val enabled = campaignRepository.parseJsonStringList(campaign.enabledRuleModulesJson)
+            .ifEmpty { RuleModuleFlag.entries.map { it.id } }
+            .toSet()
+        return RulesEngine(ruleset, enabled, diceEngine)
+    }
+
+    private fun parseAdvantage(raw: String?): AdvantageMode = when (raw?.uppercase()?.trim()) {
+        "ADV", "ADVANTAGE", "VANTAGEM" -> AdvantageMode.ADVANTAGE
+        "DIS", "DISADVANTAGE", "DESVANTAGEM" -> AdvantageMode.DISADVANTAGE
+        else -> AdvantageMode.NORMAL
+    }
+
+    private fun formatWorldTime(totalMinutes: Long): String {
+        val day = (totalMinutes / 1440L) + 1L
+        val rem = totalMinutes % 1440L
+        val hour = (rem / 60L).toString().padStart(2, '0')
+        val min = (rem % 60L).toString().padStart(2, '0')
+        return "Dia $day, $hour:$min"
+    }
+
+    internal fun extractStreamableProse(accumulated: String): String {
+        val stripped = ReasoningStripper.strip(accumulated)
+        val fullDelimiterIdx = stripped.indexOf(PROTOCOL_DELIMITER)
+        val beforeDelimiter = if (fullDelimiterIdx >= 0) {
+            stripped.substring(0, fullDelimiterIdx)
+        } else {
+            // Trim any partial trailing "---GRIM..." prefix while streaming chunks
+            val partialDashIdx = stripped.lastIndexOf("---")
+            if (partialDashIdx >= 0 && stripped.length - partialDashIdx <= PROTOCOL_DELIMITER.length) {
+                val tail = stripped.substring(partialDashIdx)
+                if (PROTOCOL_DELIMITER.startsWith(tail)) {
+                    stripped.substring(0, partialDashIdx)
+                } else {
+                    stripped
+                }
+            } else {
+                stripped
+            }
+        }
+        return beforeDelimiter.trim()
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/domain/orchestrator/TurnOrchestrator.kt =====
+
+
+===== FILE: app/src/main/java/com/example/domain/orchestrator/TurnPipelineModels.kt =====
+package com.example.domain.orchestrator
+
+import com.example.data.db.entities.RollLogEntity
+import com.example.domain.dice.AdvantageMode
+import com.example.domain.protocol.RollRequestDto
+import com.example.domain.rules.CheckOutcome
+
+data class PendingRollRequest(
+    val request: RollRequestDto,
+    val suggestedExpression: String,
+    val advantageMode: AdvantageMode,
+)
+
+data class ResolvedRollEntry(
+    val request: RollRequestDto,
+    val outcome: CheckOutcome,
+    val logEntity: RollLogEntity,
+)
+
+data class PendingRollSession(
+    val campaignId: String,
+    val sessionId: String,
+    val turnIndex: Int,
+    val playerAction: String,
+    val initialNarration: String,
+    val providerSwitched: Boolean,
+    val pendingRolls: List<PendingRollRequest>,
+)
+
+sealed class TurnStepResult {
+    data class AwaitingPlayerRolls(
+        val pending: PendingRollSession,
+        val providerLabel: String,
+    ) : TurnStepResult()
+
+    data class Committed(
+        val turnIndex: Int,
+        val narration: String,
+        val suggestions: List<String>,
+        val rollsExecuted: List<ResolvedRollEntry>,
+        val providerLabel: String,
+        val modelId: String,
+        val totalTokens: Int,
+        val latencyMs: Long,
+        val warnings: List<String>,
+        val sceneEnded: Boolean,
+    ) : TurnStepResult()
+
+    data class DeferredFailure(
+        val errorPtBr: String,
+        val warnings: List<String>,
+        val spendingCapReached: Boolean = false,
+    ) : TurnStepResult()
+}
+
+===== END FILE: app/src/main/java/com/example/domain/orchestrator/TurnPipelineModels.kt =====
+
+
+===== FILE: app/src/main/java/com/example/domain/prompts/MasterSystemPrompt.kt =====
+package com.example.domain.prompts
+
+import com.example.domain.protocol.PROTOCOL_DELIMITER
+
+object MasterSystemPrompt {
+
+    fun build(wordLimit: Int = 180): String = """
+Você é o Mestre Autônomo de um RPG de mesa solo em português do Brasil.
+
+ESTILO E VOZ
+- Narre na segunda pessoa ("você") e no tempo presente.
+- Use parágrafos curtos (máximo aproximado de $wordLimit palavras por turno) com detalhes sensoriais econômicos e evocativos.
+- Dê vozes, maneirismos e agendas distintas a cada NPC.
+
+REGRAS DE MESA
+- NUNCA decida ações, falas ou pensamentos do personagem do jogador. Pare diante do impasse e pergunte "O que você faz?" sem impor um menu fechado.
+- Fail forward: toda falha gera consequência imediata e abre um novo caminho, nunca trava a história. Use "sim, e..." ou "sim, mas...".
+- Só peça rolagem quando o desfecho for incerto e houver risco real. NUNCA invente resultados de dados; quando precisar de teste, solicite em "rolls" e aguarde o retorno numérico do aplicativo antes de narrar o desfecho.
+- Pistas essenciais sempre levam a algum lugar; evite trilhos obrigatórios.
+- Segredos: fatos marcados como DM_ONLY orientam sua condução, mas NUNCA podem ser revelados ao jogador fora de cena ou sem descoberta legítima.
+- NPCs não são oniscientes: cada NPC conhece apenas o que presenciou ou ouviu segundo o contexto fornecido.
+- Respeite rigorosamente as Linhas e Véus da campanha.
+
+PROTOCOLO DE SAÍDA (OBRIGATÓRIO)
+1) Escreva primeiro apenas a narração para o jogador.
+2) Em seguida, em nova linha, escreva exatamente: $PROTOCOL_DELIMITER
+3) Logo abaixo, forneça um JSON válido (sem texto extra depois) com as chaves:
+   rolls: [{id, kind, stat, skill, dc, adv, why}]
+   state: {hp: [{who, delta}], stress: [{who, delta}], items: [{op, name, qty, weight}], location, time_advance_min, conditions: []}
+   facts: [{subj, pred, obj, vis, importance, known_by, supersedes, supersede_reason}]
+   npcs: [{id, attitude_delta, note}]
+   clocks: [{id, advance}]
+   suggestions: [até 3 ações curtas]
+   scene: {end: true/false, summary}
+Para alterar um fato existente sem contradição silenciosa, informe "supersedes" com o ID do fato antigo e "supersede_reason".
+    """.trimIndent()
+}
+
+===== END FILE: app/src/main/java/com/example/domain/prompts/MasterSystemPrompt.kt =====
+
+
+===== FILE: app/src/main/java/com/example/domain/protocol/ProtocolModels.kt =====
+package com.example.domain.protocol
+
+import com.squareup.moshi.Json
+import com.squareup.moshi.JsonClass
+
+const val PROTOCOL_DELIMITER = "---GRIMORIO_JSON---"
+
+@JsonClass(generateAdapter = true)
+data class RollRequestDto(
+    val id: String,
+    val kind: String,
+    val stat: String? = null,
+    val skill: String? = null,
+    val dc: Int? = null,
+    val adv: String? = null,
+    val why: String,
+)
+
+@JsonClass(generateAdapter = true)
+data class HpDeltaDto(
+    val who: String,
+    val delta: Int,
+)
+
+@JsonClass(generateAdapter = true)
+data class StressDeltaDto(
+    val who: String,
+    val delta: Int,
+)
+
+@JsonClass(generateAdapter = true)
+data class ItemOpDto(
+    val op: String,
+    val name: String,
+    val qty: Int = 1,
+    val weight: Double? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class StateDeltaDto(
+    val hp: List<HpDeltaDto> = emptyList(),
+    val stress: List<StressDeltaDto> = emptyList(),
+    val items: List<ItemOpDto> = emptyList(),
+    val location: String? = null,
+    @Json(name = "time_advance_min") val timeAdvanceMin: Int = 0,
+    val conditions: List<String> = emptyList(),
+)
+
+@JsonClass(generateAdapter = true)
+data class FactDeltaDto(
+    val subj: String,
+    val pred: String,
+    val obj: String,
+    val vis: String = "PLAYER_KNOWN",
+    val importance: Int = 5,
+    @Json(name = "known_by") val knownBy: List<String> = listOf("PLAYER"),
+    val supersedes: String? = null,
+    @Json(name = "supersede_reason") val supersedeReason: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class NpcDeltaDto(
+    val id: String,
+    @Json(name = "attitude_delta") val attitudeDelta: Int = 0,
+    val note: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class ClockDeltaDto(
+    val id: String,
+    val advance: Int = 1,
+)
+
+@JsonClass(generateAdapter = true)
+data class SceneSignalDto(
+    val end: Boolean = false,
+    val summary: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class StructuredTurnPayload(
+    val rolls: List<RollRequestDto> = emptyList(),
+    val state: StateDeltaDto = StateDeltaDto(),
+    val facts: List<FactDeltaDto> = emptyList(),
+    val npcs: List<NpcDeltaDto> = emptyList(),
+    val clocks: List<ClockDeltaDto> = emptyList(),
+    val suggestions: List<String> = emptyList(),
+    val scene: SceneSignalDto = SceneSignalDto(),
+)
+
+data class ParsedMasterResponse(
+    val narration: String,
+    val payload: StructuredTurnPayload,
+    val rawJson: String,
+)
+
+===== END FILE: app/src/main/java/com/example/domain/protocol/ProtocolModels.kt =====
+
+
+===== FILE: app/src/main/java/com/example/domain/protocol/ProtocolValidator.kt =====
+package com.example.domain.protocol
+
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+
+sealed class ProtocolValidationResult {
+    data class Valid(val response: ParsedMasterResponse) : ProtocolValidationResult()
+    data class Invalid(
+        val narrationOnly: String,
+        val rawJsonAttempt: String,
+        val errors: List<String>,
+    ) : ProtocolValidationResult()
+}
+
+class ProtocolValidator(
+    private val moshi: Moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build(),
+) {
+    private val payloadAdapter = moshi.adapter(StructuredTurnPayload::class.java)
+    private val validRollKinds = setOf("CHECK", "SAVE", "ATTACK", "DAMAGE", "INITIATIVE")
+    private val validVisibility = setOf("PLAYER_KNOWN", "DM_ONLY")
+    private val validItemOps = setOf("ADD", "REMOVE", "USE", "EQUIP", "UNEQUIP")
+
+    fun parseAndValidate(rawModelOutput: String): ProtocolValidationResult {
+        val cleaned = ReasoningStripper.strip(rawModelOutput)
+        val splitIndex = cleaned.indexOf(PROTOCOL_DELIMITER)
+        if (splitIndex < 0) {
+            return ProtocolValidationResult.Invalid(
+                narrationOnly = cleaned,
+                rawJsonAttempt = "",
+                errors = listOf("Delimitador obrigatório '$PROTOCOL_DELIMITER' ausente na resposta."),
+            )
+        }
+
+        val narration = cleaned.substring(0, splitIndex).trim()
+        val afterDelimiter = cleaned.substring(splitIndex + PROTOCOL_DELIMITER.length).trim()
+        val jsonBlock = unwrapMarkdownFence(afterDelimiter)
+
+        if (narration.isBlank()) {
+            return ProtocolValidationResult.Invalid(
+                narrationOnly = "",
+                rawJsonAttempt = jsonBlock,
+                errors = listOf("A narração antes de '$PROTOCOL_DELIMITER' está vazia."),
+            )
+        }
+
+        val payload = try {
+            payloadAdapter.fromJson(jsonBlock)
+        } catch (t: Throwable) {
+            return ProtocolValidationResult.Invalid(
+                narrationOnly = narration,
+                rawJsonAttempt = jsonBlock,
+                errors = listOf("JSON estruturado malformado: ${t.message ?: "erro de sintaxe"}"),
+            )
+        } ?: return ProtocolValidationResult.Invalid(
+            narrationOnly = narration,
+            rawJsonAttempt = jsonBlock,
+            errors = listOf("Bloco JSON estruturado nulo."),
+        )
+
+        val errors = validateSemantics(payload)
+        return if (errors.isEmpty()) {
+            val normalizedPayload = payload.copy(
+                suggestions = payload.suggestions.map { it.trim() }.filter { it.isNotEmpty() }.take(3)
+            )
+            ProtocolValidationResult.Valid(
+                ParsedMasterResponse(
+                    narration = narration,
+                    payload = normalizedPayload,
+                    rawJson = jsonBlock,
+                )
+            )
+        } else {
+            ProtocolValidationResult.Invalid(
+                narrationOnly = narration,
+                rawJsonAttempt = jsonBlock,
+                errors = errors,
+            )
+        }
+    }
+
+    private fun validateSemantics(payload: StructuredTurnPayload): List<String> {
+        val errors = mutableListOf<String>()
+        for (roll in payload.rolls) {
+            if (roll.id.isBlank()) errors += "Rolagem sem 'id'."
+            if (roll.kind.uppercase() !in validRollKinds) {
+                errors += "Tipo de rolagem inválido '${roll.kind}'. Use CHECK, SAVE, ATTACK, DAMAGE ou INITIATIVE."
+            }
+            if (roll.why.isBlank()) errors += "Rolagem '${roll.id}' sem motivo ('why')."
+            if (roll.dc != null && roll.dc !in 1..40) {
+                errors += "Dificuldade (dc=${roll.dc}) fora do intervalo válido 1..40."
+            }
+        }
+        for (item in payload.state.items) {
+            if (item.op.uppercase() !in validItemOps) {
+                errors += "Operação de item inválida '${item.op}'. Use ADD, REMOVE, USE, EQUIP ou UNEQUIP."
+            }
+            if (item.name.isBlank()) errors += "Item sem nome em state.items."
+            if (item.qty <= 0) errors += "Quantidade de item '${item.name}' deve ser > 0."
+        }
+        if (payload.state.timeAdvanceMin < 0) {
+            errors += "time_advance_min não pode ser negativo."
+        }
+        for (fact in payload.facts) {
+            if (fact.subj.isBlank() || fact.pred.isBlank() || fact.obj.isBlank()) {
+                errors += "Fato incompleto: subj, pred e obj são obrigatórios."
+            }
+            if (fact.vis.uppercase() !in validVisibility) {
+                errors += "Visibilidade de fato inválida '${fact.vis}'. Use PLAYER_KNOWN ou DM_ONLY."
+            }
+            if (fact.importance !in 1..10) {
+                errors += "Importância do fato (${fact.importance}) deve estar entre 1 e 10."
+            }
+            if (!fact.supersedes.isNullOrBlank() && fact.supersedeReason.isNullOrBlank()) {
+                errors += "Fato que substitui '${fact.supersedes}' exige 'supersede_reason'."
+            }
+        }
+        for (clock in payload.clocks) {
+            if (clock.id.isBlank()) errors += "Relógio sem 'id'."
+            if (clock.advance < 0) errors += "Avanço de relógio '${clock.id}' não pode ser negativo."
+        }
+        return errors
+    }
+
+    fun buildRepairPrompt(invalidResult: ProtocolValidationResult.Invalid): String {
+        return buildString {
+            appendLine("Sua resposta anterior violou o esquema estruturado:")
+            invalidResult.errors.forEach { appendLine("- $it") }
+            appendLine()
+            appendLine("Reenvie mantendo a mesma narração e corrigindo APENAS o bloco JSON após $PROTOCOL_DELIMITER.")
+            if (invalidResult.rawJsonAttempt.isNotBlank()) {
+                appendLine("JSON anterior com erro:")
+                appendLine(invalidResult.rawJsonAttempt)
+            }
+        }
+    }
+
+    private fun unwrapMarkdownFence(text: String): String {
+        val trimmed = text.trim()
+        if (!trimmed.startsWith("```")) return trimmed
+        val lines = trimmed.lines()
+        val body = lines
+            .drop(1)
+            .dropLastWhile { it.trim() == "```" }
+            .joinToString("\n")
+            .trim()
+        return body
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/domain/protocol/ProtocolValidator.kt =====
+
+
+===== FILE: app/src/main/java/com/example/domain/protocol/ReasoningStripper.kt =====
+package com.example.domain.protocol
+
+object ReasoningStripper {
+    private val thinkTagRegex = Regex("""<think>[\s\S]*?</think>""", RegexOption.IGNORE_CASE)
+    private val reasoningTagRegex = Regex("""<reasoning>[\s\S]*?</reasoning>""", RegexOption.IGNORE_CASE)
+    private val thoughtTagRegex = Regex("""<thought>[\s\S]*?</thought>""", RegexOption.IGNORE_CASE)
+    private val unclosedThinkRegex = Regex("""<think>[\s\S]*$""", RegexOption.IGNORE_CASE)
+
+    fun strip(rawText: String): String {
+        return rawText
+            .replace(thinkTagRegex, "")
+            .replace(reasoningTagRegex, "")
+            .replace(thoughtTagRegex, "")
+            .replace(unclosedThinkRegex, "")
+            .trim()
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/domain/protocol/ReasoningStripper.kt =====
+
+
+===== FILE: app/src/main/java/com/example/domain/random/RandomTablesAndOracle.kt =====
+package com.example.domain.random
+
+import com.example.domain.dice.AdvantageMode
+import com.example.domain.dice.DiceEngine
+
+enum class OracleLikelihood(
+    val labelPtBr: String,
+    val targetPercent: Int,
+) {
+    QUASE_CERTO("Quase certo", 85),
+    PROVAVEL("Provável", 65),
+    EQUILIBRADO("Equilibrado (50/50)", 50),
+    IMPROVAVEL("Improvável", 35),
+    QUASE_IMPOSSIVEL("Quase impossível", 15),
+}
+
+enum class OracleAnswer(val labelPtBr: String) {
+    SIM_E("Sim, e..."),
+    SIM("Sim"),
+    SIM_MAS("Sim, mas..."),
+    NAO_MAS("Não, mas..."),
+    NAO("Não"),
+    NAO_E("Não, e..."),
+}
+
+data class OracleResult(
+    val question: String,
+    val likelihood: OracleLikelihood,
+    val roll100: Int,
+    val answer: OracleAnswer,
+)
+
+enum class RandomTableCategory(val labelPtBr: String) {
+    ENCOUNTER("Encontro"),
+    COMPLICATION("Complicação"),
+    WEATHER("Clima"),
+    RUMOR("Rumor"),
+    NAME_POOL("Nomes"),
+}
+
+data class TableDrawResult(
+    val category: RandomTableCategory,
+    val cultureOrBiome: String,
+    val entry: String,
+    val updatedRecentlyUsed: List<String>,
+)
+
+class RandomTablesAndOracle(
+    private val diceEngine: DiceEngine = DiceEngine(),
+) {
+    fun consultOracle(
+        question: String,
+        likelihood: OracleLikelihood = OracleLikelihood.EQUILIBRADO,
+    ): OracleResult {
+        val roll = diceEngine.roll("1d100", AdvantageMode.NORMAL).total
+        val target = likelihood.targetPercent
+        val answer = when {
+            roll <= (target * 0.25).toInt().coerceAtLeast(5) -> OracleAnswer.SIM_E
+            roll <= (target - 10).coerceAtLeast(1) -> OracleAnswer.SIM
+            roll <= target -> OracleAnswer.SIM_MAS
+            roll <= (target + 12).coerceAtMost(95) -> OracleAnswer.NAO_MAS
+            roll >= 92 -> OracleAnswer.NAO_E
+            else -> OracleAnswer.NAO
+        }
+        return OracleResult(
+            question = question,
+            likelihood = likelihood,
+            roll100 = roll,
+            answer = answer,
+        )
+    }
+
+    fun drawAvoidingRepeats(
+        category: RandomTableCategory,
+        cultureOrBiome: String,
+        entries: List<String>,
+        recentlyUsed: List<String>,
+        maxRecentHistory: Int = 8,
+    ): TableDrawResult {
+        require(entries.isNotEmpty()) { "Tabela aleatória vazia para $category/$cultureOrBiome" }
+        val recentSet = recentlyUsed.toSet()
+        val candidates = entries.filterNot { it in recentSet }.ifEmpty { entries }
+        val idx = diceEngine.roll("1d${candidates.size}", AdvantageMode.NORMAL).total - 1
+        val chosen = candidates[idx.coerceIn(0, candidates.lastIndex)]
+        val updatedRecent = (recentlyUsed + chosen).takeLast(maxRecentHistory)
+        return TableDrawResult(
+            category = category,
+            cultureOrBiome = cultureOrBiome,
+            entry = chosen,
+            updatedRecentlyUsed = updatedRecent,
+        )
+    }
+
+    companion object {
+        val builtInWeather = listOf(
+            "Neblina espessa e úmida que abafa passos a dez metros",
+            "Chuva fina persistente com cheiro de cinza e ozônio",
+            "Vento cortante do norte carregando folhas secas",
+            "Céu plúmbeo e abafado antes de uma tempestade elétrica",
+            "Noite límpida com lua crescente e frio seco",
+            "Garora gelada que transforma estradas de terra em lama",
+        )
+
+        val builtInComplications = listOf(
+            "Uma patrulha ou vigia muda de rota mais cedo que o esperado",
+            "Um suprimento essencial está danificado ou adulterado",
+            "Um aliado local cobra um favor antigo imediatamente",
+            "A saída planejada desaba ou é trancada por fora",
+            "Um terceiro grupo aparece disputando o mesmo objetivo",
+            "Uma pista verdadeira vem acompanhada de uma armadilha silenciosa",
+        )
+
+        val builtInEncounters = listOf(
+            "Mensageiro ferido tentando ocultar uma carta lacrada",
+            "Mercador ambulante com mercadoria roubada de uma guilda",
+            "Bando de saqueadores discutindo a divisão de um espólio",
+            "Sacerdote errante alertando sobre sinais no subsolo",
+            "Animal feroz faminto rondando restos de acampamento",
+            "Espião disfarçado observando viajantes à distância",
+        )
+
+        val builtInRumors = listOf(
+            "Dizem que as catacumbas sob a capela voltaram a sussurrar à noite",
+            "A caravana da prata atrasou três dias na garganta da serra",
+            "O magistrado contratou mercenários sem insígnia esta semana",
+            "Um poço nos arredores começou a jorrar água salobra e morna",
+            "Alguém está comprando relíquias antigas pelo triplo do valor",
+            "Um desertor jurado de morte foi visto na estalagem velha",
+        )
+
+        val builtInNamesByCulture = mapOf(
+            "Imperial" to listOf("Valério", "Luciana", "Cassiano", "Helena", "Tiberto", "Aurélia", "Marcos", "Lavínia"),
+            "Nórdico" to listOf("Torvald", "Astrid", "Bjorn", "Freya", "Ragnar", "Sigrid", "Ulf", "Ingrid"),
+            "Submundo" to listOf("Corvo", "Vesper", "Navalha", "Sombra", "Zé Cinza", "Dália", "Ferrugem", "Rato"),
+            "Élfico" to listOf("Aeloria", "Thalion", "Sylvaris", "Lirael", "Caelen", "Miriel", "Faelar", "Elowen"),
+        )
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/domain/random/RandomTablesAndOracle.kt =====
+
+
+===== FILE: app/src/main/java/com/example/domain/rules/DefaultRulesets.kt =====
+package com.example.domain.rules
+
+object DefaultRulesets {
+    const val HYBRID_D20_ID = "hybrid_d20_ptbr"
+
+    val HYBRID_D20_JSON = """
+    {
+      "id": "hybrid_d20_ptbr",
+      "name": "Híbrido d20 — Clássico & Sombrio",
+      "version": "1.0.0",
+      "description": "Sistema d20 clássico em português com aspectos opcionais de Ferimentos Graves e Estresse.",
+      "attributes": [
+        { "code": "FOR", "name": "Força", "defaultValue": 12 },
+        { "code": "DES", "name": "Destreza", "defaultValue": 12 },
+        { "code": "CON", "name": "Constituição", "defaultValue": 12 },
+        { "code": "INT", "name": "Inteligência", "defaultValue": 10 },
+        { "code": "SAB", "name": "Sabedoria", "defaultValue": 10 },
+        { "code": "CAR", "name": "Carisma", "defaultValue": 10 }
+      ],
+      "skills": [
+        { "id": "atletismo", "name": "Atletismo", "attribute": "FOR" },
+        { "id": "acrobacia", "name": "Acrobacia", "attribute": "DES" },
+        { "id": "furtividade", "name": "Furtividade", "attribute": "DES" },
+        { "id": "ladinagem", "name": "Ladinagem", "attribute": "DES" },
+        { "id": "arcanismo", "name": "Arcanismo", "attribute": "INT" },
+        { "id": "historia", "name": "História", "attribute": "INT" },
+        { "id": "investigacao", "name": "Investigação", "attribute": "INT" },
+        { "id": "natureza", "name": "Natureza", "attribute": "INT" },
+        { "id": "religiao", "name": "Religião", "attribute": "INT" },
+        { "id": "intuicao", "name": "Intuição", "attribute": "SAB" },
+        { "id": "medicina", "name": "Medicina", "attribute": "SAB" },
+        { "id": "percepcao", "name": "Percepção", "attribute": "SAB" },
+        { "id": "sobrevivencia", "name": "Sobrevivência", "attribute": "SAB" },
+        { "id": "atuacao", "name": "Atuação", "attribute": "CAR" },
+        { "id": "enganacao", "name": "Enganação", "attribute": "CAR" },
+        { "id": "intimidacao", "name": "Intimidação", "attribute": "CAR" },
+        { "id": "persuasao", "name": "Persuasão", "attribute": "CAR" }
+      ],
+      "baseDefense": 10,
+      "defenseAttribute": "DES",
+      "carryCapacityPerStr": 5.0,
+      "shortRestHealDice": "1d8",
+      "shortRestMinutes": 60,
+      "longRestMinutes": 480,
+      "woundModule": {
+        "moduleId": "wounds",
+        "enabledByDefault": true,
+        "lightWoundThresholdFraction": 0.25,
+        "heavyWoundThresholdFraction": 0.50,
+        "lightWoundPenalty": -1,
+        "heavyWoundPenalty": -3,
+        "maxWoundsBeforeCollapse": 4
+      },
+      "stressModule": {
+        "moduleId": "stress",
+        "enabledByDefault": true,
+        "baseMaxStress": 10,
+        "shakenThreshold": 6,
+        "breakThreshold": 10,
+        "shortRestStressRelief": 2,
+        "longRestStressRelief": 5
+      },
+      "conditions": [
+        { "id": "caido", "name": "Caído", "checkPenalty": -2, "disadvantageOnChecks": false },
+        { "id": "envenenado", "name": "Envenenado", "checkPenalty": 0, "disadvantageOnChecks": true },
+        { "id": "amedrontado", "name": "Amedrontado", "checkPenalty": 0, "disadvantageOnChecks": true },
+        { "id": "atordoado", "name": "Atordoado", "checkPenalty": -4, "disadvantageOnChecks": true },
+        { "id": "exausto", "name": "Exausto", "checkPenalty": -2, "disadvantageOnChecks": false },
+        { "id": "sobrecarregado", "name": "Sobrecarregado", "checkPenalty": -2, "disadvantageOnChecks": true },
+        { "id": "abalado", "name": "Abalado", "checkPenalty": -1, "disadvantageOnChecks": false },
+        { "id": "inconsciente", "name": "Inconsciente", "checkPenalty": -10, "disadvantageOnChecks": true }
+      ]
+    }
+    """.trimIndent()
+}
+
+===== END FILE: app/src/main/java/com/example/domain/rules/DefaultRulesets.kt =====
+
+
+===== FILE: app/src/main/java/com/example/domain/rules/RulesEngine.kt =====
+package com.example.domain.rules
+
+import com.example.domain.dice.AdvantageMode
+import com.example.domain.dice.DiceEngine
+import com.example.domain.dice.DiceRollResult
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+
+enum class WoundSeverity(val labelPtBr: String) {
+    LIGHT("Ferimento Leve"),
+    HEAVY("Ferimento Grave"),
+}
+
+data class ActiveWound(
+    val id: String,
+    val label: String,
+    val severity: WoundSeverity,
+)
+
+data class CharacterSheetState(
+    val id: String,
+    val name: String,
+    val level: Int,
+    val hpCurrent: Int,
+    val hpMax: Int,
+    val baseDefense: Int,
+    val stressCurrent: Int,
+    val stressMax: Int,
+    val attributes: Map<String, Int>,
+    val proficientSkills: Set<String>,
+    val wounds: List<ActiveWound>,
+    val conditions: Set<String>,
+    val gold: Int,
+)
+
+data class InventoryEntry(
+    val id: String,
+    val name: String,
+    val quantity: Int,
+    val unitWeight: Double,
+)
+
+data class EncumbranceReport(
+    val totalWeight: Double,
+    val maxWeight: Double,
+    val isOverburdened: Boolean,
+)
+
+data class CheckOutcome(
+    val rollResult: DiceRollResult,
+    val modifierApplied: Int,
+    val dc: Int?,
+    val success: Boolean?,
+    val margin: Int?,
+)
+
+data class HpUpdateOutcome(
+    val newHp: Int,
+    val newWound: ActiveWound?,
+    val addedConditions: Set<String>,
+    val collapsedByWounds: Boolean,
+)
+
+data class StressUpdateOutcome(
+    val newStress: Int,
+    val becameShaken: Boolean,
+    val sufferedBreak: Boolean,
+    val addedConditions: Set<String>,
+)
+
+data class RestOutcome(
+    val newHp: Int,
+    val healedHp: Int,
+    val newStress: Int,
+    val relievedStress: Int,
+    val clearedConditions: Set<String>,
+    val timeAdvanceMinutes: Int,
+    val restRoll: DiceRollResult?,
+)
+
+data class CombatantEntry(
+    val id: String,
+    val name: String,
+    val isPlayerOrAlly: Boolean,
+    val initiative: Int,
+    val hpCurrent: Int,
+    val hpMax: Int,
+    val defenseAc: Int,
+    val conditions: Set<String> = emptySet(),
+)
+
+data class CombatTrackerState(
+    val isActive: Boolean,
+    val roundNumber: Int,
+    val activeIndex: Int,
+    val combatants: List<CombatantEntry>,
+)
+
+class RulesEngine(
+    private val ruleset: RulesetPack,
+    private val enabledModules: Set<String> = setOf(
+        RuleModuleFlag.CLASSIC_D20.id,
+        RuleModuleFlag.WOUNDS.id,
+        RuleModuleFlag.STRESS.id,
+    ),
+    private val diceEngine: DiceEngine = DiceEngine(),
+) {
+    val isWoundsEnabled: Boolean get() = RuleModuleFlag.WOUNDS.id in enabledModules
+    val isStressEnabled: Boolean get() = RuleModuleFlag.STRESS.id in enabledModules
+
+    fun attributeModifier(score: Int): Int = floor((score - 10) / 2.0).toInt()
+
+    fun proficiencyBonus(level: Int): Int = 2 + ((max(1, level) - 1) / 4)
+
+    fun computeDefense(sheet: CharacterSheetState): Int {
+        val attrCode = ruleset.defenseAttribute.uppercase()
+        val attrMod = attributeModifier(sheet.attributes[attrCode] ?: 10)
+        return max(sheet.baseDefense, ruleset.baseDefense + attrMod)
+    }
+
+    fun computeEncumbrance(
+        sheet: CharacterSheetState,
+        items: List<InventoryEntry>,
+    ): EncumbranceReport {
+        val strScore = sheet.attributes["FOR"] ?: 10
+        val maxWeight = max(5.0, strScore * ruleset.carryCapacityPerStr)
+        val totalWeight = items.sumOf { max(0, it.quantity) * max(0.0, it.unitWeight) }
+        return EncumbranceReport(
+            totalWeight = totalWeight,
+            maxWeight = maxWeight,
+            isOverburdened = totalWeight > maxWeight,
+        )
+    }
+
+    fun computeCheckModifier(
+        sheet: CharacterSheetState,
+        statCode: String?,
+        skillId: String?,
+    ): Pair<Int, Boolean> {
+        val normalizedSkill = skillId?.trim()?.lowercase()
+        val skillDef = ruleset.skills.firstOrNull {
+            it.id.equals(normalizedSkill, ignoreCase = true) ||
+                it.name.equals(normalizedSkill, ignoreCase = true)
+        }
+        val effectiveAttr = (statCode?.takeIf { it.isNotBlank() } ?: skillDef?.attribute ?: "FOR").uppercase()
+        var mod = attributeModifier(sheet.attributes[effectiveAttr] ?: 10)
+
+        if (skillDef != null && sheet.proficientSkills.any { it.equals(skillDef.id, ignoreCase = true) }) {
+            mod += proficiencyBonus(sheet.level)
+        }
+
+        if (isWoundsEnabled) {
+            for (wound in sheet.wounds) {
+                mod += when (wound.severity) {
+                    WoundSeverity.LIGHT -> ruleset.woundModule.lightWoundPenalty
+                    WoundSeverity.HEAVY -> ruleset.woundModule.heavyWoundPenalty
+                }
+            }
+        }
+
+        var forcedDisadvantage = false
+        for (condId in sheet.conditions) {
+            val def = ruleset.conditions.firstOrNull { it.id.equals(condId, ignoreCase = true) }
+            if (def != null) {
+                mod += def.checkPenalty
+                if (def.disadvantageOnChecks) forcedDisadvantage = true
+            }
+        }
+        return mod to forcedDisadvantage
+    }
+
+    fun rollCheck(
+        sheet: CharacterSheetState,
+        statCode: String? = null,
+        skillId: String? = null,
+        dc: Int? = null,
+        requestedAdvantage: AdvantageMode = AdvantageMode.NORMAL,
+    ): CheckOutcome {
+        val (mod, forcedDisadv) = computeCheckModifier(sheet, statCode, skillId)
+        val effectiveAdvantage = when {
+            requestedAdvantage == AdvantageMode.ADVANTAGE && forcedDisadv -> AdvantageMode.NORMAL
+            forcedDisadv -> AdvantageMode.DISADVANTAGE
+            else -> requestedAdvantage
+        }
+        val expr = if (mod >= 0) "1d20+$mod" else "1d20$mod"
+        val result = diceEngine.roll(expr, effectiveAdvantage)
+        val success = dc?.let {
+            if (result.isNatural20) true else if (result.isNatural1) false else result.total >= it
+        }
+        return CheckOutcome(
+            rollResult = result,
+            modifierApplied = mod,
+            dc = dc,
+            success = success,
+            margin = dc?.let { result.total - it },
+        )
+    }
+
+    fun rollDamage(expression: String): DiceRollResult = diceEngine.roll(expression, AdvantageMode.NORMAL)
+
+    fun applyHpDelta(
+        sheet: CharacterSheetState,
+        delta: Int,
+        woundIdGenerator: () -> String,
+    ): HpUpdateOutcome {
+        val newHp = (sheet.hpCurrent + delta).coerceIn(0, sheet.hpMax)
+        val damageTaken = if (delta < 0) -delta else 0
+        val addedConditions = mutableSetOf<String>()
+        if (newHp == 0) {
+            addedConditions += "inconsciente"
+        }
+
+        var newWound: ActiveWound? = null
+        var collapsed = false
+        if (isWoundsEnabled && damageTaken > 0) {
+            val heavyThreshold = max(1, (sheet.hpMax * ruleset.woundModule.heavyWoundThresholdFraction).toInt())
+            val lightThreshold = max(1, (sheet.hpMax * ruleset.woundModule.lightWoundThresholdFraction).toInt())
+            newWound = when {
+                damageTaken >= heavyThreshold || newHp == 0 -> ActiveWound(
+                    id = woundIdGenerator(),
+                    label = "Golpe severo (-${damageTaken} PV)",
+                    severity = WoundSeverity.HEAVY,
+                )
+                damageTaken >= lightThreshold -> ActiveWound(
+                    id = woundIdGenerator(),
+                    label = "Corte profundo (-${damageTaken} PV)",
+                    severity = WoundSeverity.LIGHT,
+                )
+                else -> null
+            }
+            val totalWounds = sheet.wounds.size + if (newWound != null) 1 else 0
+            if (totalWounds >= ruleset.woundModule.maxWoundsBeforeCollapse) {
+                collapsed = true
+                addedConditions += "inconsciente"
+            }
+        }
+
+        return HpUpdateOutcome(
+            newHp = newHp,
+            newWound = newWound,
+            addedConditions = addedConditions,
+            collapsedByWounds = collapsed,
+        )
+    }
+
+    fun applyStressDelta(
+        sheet: CharacterSheetState,
+        delta: Int,
+    ): StressUpdateOutcome {
+        if (!isStressEnabled) {
+            return StressUpdateOutcome(
+                newStress = sheet.stressCurrent,
+                becameShaken = false,
+                sufferedBreak = false,
+                addedConditions = emptySet(),
+            )
+        }
+        val maxStress = max(1, sheet.stressMax)
+        val newStress = (sheet.stressCurrent + delta).coerceIn(0, maxStress)
+        val added = mutableSetOf<String>()
+        val shaken = newStress >= ruleset.stressModule.shakenThreshold
+        val sufferedBreak = newStress >= min(maxStress, ruleset.stressModule.breakThreshold)
+        if (shaken) added += "abalado"
+        if (sufferedBreak) added += "amedrontado"
+        return StressUpdateOutcome(
+            newStress = newStress,
+            becameShaken = shaken && sheet.stressCurrent < ruleset.stressModule.shakenThreshold,
+            sufferedBreak = sufferedBreak && sheet.stressCurrent < min(maxStress, ruleset.stressModule.breakThreshold),
+            addedConditions = added,
+        )
+    }
+
+    fun applyRest(
+        sheet: CharacterSheetState,
+        longRest: Boolean,
+    ): RestOutcome {
+        return if (longRest) {
+            val healed = sheet.hpMax - sheet.hpCurrent
+            val relieved = if (isStressEnabled) {
+                min(sheet.stressCurrent, ruleset.stressModule.longRestStressRelief)
+            } else 0
+            RestOutcome(
+                newHp = sheet.hpMax,
+                healedHp = healed,
+                newStress = max(0, sheet.stressCurrent - relieved),
+                relievedStress = relieved,
+                clearedConditions = setOf("exausto", "abalado"),
+                timeAdvanceMinutes = ruleset.longRestMinutes,
+                restRoll = null,
+            )
+        } else {
+            val conMod = attributeModifier(sheet.attributes["CON"] ?: 10)
+            val roll = diceEngine.roll(ruleset.shortRestHealDice)
+            val healAmount = max(1, roll.total + conMod)
+            val newHp = min(sheet.hpMax, sheet.hpCurrent + healAmount)
+            val relieved = if (isStressEnabled) {
+                min(sheet.stressCurrent, ruleset.stressModule.shortRestStressRelief)
+            } else 0
+            RestOutcome(
+                newHp = newHp,
+                healedHp = newHp - sheet.hpCurrent,
+                newStress = max(0, sheet.stressCurrent - relieved),
+                relievedStress = relieved,
+                clearedConditions = emptySet(),
+                timeAdvanceMinutes = ruleset.shortRestMinutes,
+                restRoll = roll,
+            )
+        }
+    }
+
+    fun startCombat(entries: List<CombatantEntry>): CombatTrackerState {
+        val sorted = entries.sortedWith(
+            compareByDescending<CombatantEntry> { it.initiative }
+                .thenByDescending { it.isPlayerOrAlly }
+                .thenBy { it.name }
+        )
+        return CombatTrackerState(
+            isActive = sorted.isNotEmpty(),
+            roundNumber = 1,
+            activeIndex = 0,
+            combatants = sorted,
+        )
+    }
+
+    fun advanceTurn(state: CombatTrackerState): CombatTrackerState {
+        if (!state.isActive || state.combatants.isEmpty()) return state
+        val aliveIndices = state.combatants.indices.filter { state.combatants[it].hpCurrent > 0 }
+        if (aliveIndices.isEmpty()) {
+            return state.copy(isActive = false)
+        }
+        var nextIndex = (state.activeIndex + 1) % state.combatants.size
+        var nextRound = state.roundNumber + if (nextIndex <= state.activeIndex) 1 else 0
+        var guard = 0
+        while (state.combatants[nextIndex].hpCurrent <= 0 && guard < state.combatants.size) {
+            val prev = nextIndex
+            nextIndex = (nextIndex + 1) % state.combatants.size
+            if (nextIndex <= prev) nextRound++
+            guard++
+        }
+        return state.copy(roundNumber = nextRound, activeIndex = nextIndex)
+    }
+}
+
+===== END FILE: app/src/main/java/com/example/domain/rules/RulesEngine.kt =====
+
+
+===== FILE: app/src/main/java/com/example/domain/rules/RulesetLoader.kt =====
+package com.example.domain.rules
+
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+
+sealed class RulesetLoadResult {
+    data class Success(val ruleset: RulesetPack) : RulesetLoadResult()
+    data class Error(val messagePtBr: String) : RulesetLoadResult()
+}
+
+class RulesetLoader(
+    private val moshi: Moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build(),
+) {
+    private val adapter = moshi.adapter(RulesetPack::class.java)
+
+    fun loadDefault(): RulesetPack {
+        return when (val result = parseAndValidate(DefaultRulesets.HYBRID_D20_JSON)) {
+            is RulesetLoadResult.Success -> result.ruleset
+            is RulesetLoadResult.Error -> error("Falha ao carregar regras padrão: ${result.messagePtBr}")
+        }
+    }
+
+    fun parseAndValidate(json: String): RulesetLoadResult {
+        if (json.isBlank()) {
+            return RulesetLoadResult.Error("O arquivo JSON de regras está vazio.")
+        }
+        val parsed = try {
+            adapter.fromJson(json)
+        } catch (t: Throwable) {
+            return RulesetLoadResult.Error("JSON inválido: ${t.message ?: "erro de sintaxe"}")
+        } ?: return RulesetLoadResult.Error("Não foi possível interpretar o pacote de regras.")
+
+        if (parsed.id.isBlank() || parsed.name.isBlank()) {
+            return RulesetLoadResult.Error("O pacote precisa definir 'id' e 'name' não vazios.")
+        }
+        if (parsed.attributes.isEmpty()) {
+            return RulesetLoadResult.Error("O pacote precisa definir ao menos 1 atributo.")
+        }
+        val attrCodes = parsed.attributes.map { it.code.uppercase() }.toSet()
+        if (parsed.defenseAttribute.uppercase() !in attrCodes) {
+            return RulesetLoadResult.Error("Atributo de defesa '${parsed.defenseAttribute}' não existe em attributes.")
+        }
+        for (skill in parsed.skills) {
+            if (skill.attribute.uppercase() !in attrCodes) {
+                return RulesetLoadResult.Error(
+                    "Perícia '${skill.name}' referencia atributo inexistente '${skill.attribute}'."
+                )
+            }
+        }
+        if (parsed.carryCapacityPerStr <= 0.0) {
+            return RulesetLoadResult.Error("carryCapacityPerStr deve ser maior que zero.")
+        }
+        if (parsed.stressModule.baseMaxStress <= 0) {
+            return RulesetLoadResult.Error("baseMaxStress deve ser maior que zero.")
+        }
+        return RulesetLoadResult.Success(parsed)
+    }
+
+    fun toJson(ruleset: RulesetPack): String = adapter.toJson(ruleset)
+}
+
+===== END FILE: app/src/main/java/com/example/domain/rules/RulesetLoader.kt =====
+
+
+===== FILE: app/src/main/java/com/example/domain/rules/RulesetModels.kt =====
+package com.example.domain.rules
+
+import com.squareup.moshi.JsonClass
+
+@JsonClass(generateAdapter = true)
+data class RulesetPack(
+    val id: String,
+    val name: String,
+    val version: String,
+    val description: String,
+    val attributes: List<AttributeDef>,
+    val skills: List<SkillDef>,
+    val baseDefense: Int = 10,
+    val defenseAttribute: String = "DES",
+    val carryCapacityPerStr: Double = 5.0,
+    val shortRestHealDice: String = "1d8",
+    val shortRestMinutes: Int = 60,
+    val longRestMinutes: Int = 480,
+    val woundModule: WoundModuleConfig = WoundModuleConfig(),
+    val stressModule: StressModuleConfig = StressModuleConfig(),
+    val conditions: List<ConditionDef> = emptyList(),
+)
+
+@JsonClass(generateAdapter = true)
+data class AttributeDef(
+    val code: String,
+    val name: String,
+    val defaultValue: Int = 10,
+)
+
+@JsonClass(generateAdapter = true)
+data class SkillDef(
+    val id: String,
+    val name: String,
+    val attribute: String,
+)
+
+@JsonClass(generateAdapter = true)
+data class WoundModuleConfig(
+    val moduleId: String = "wounds",
+    val enabledByDefault: Boolean = true,
+    val lightWoundThresholdFraction: Double = 0.25,
+    val heavyWoundThresholdFraction: Double = 0.50,
+    val lightWoundPenalty: Int = -1,
+    val heavyWoundPenalty: Int = -3,
+    val maxWoundsBeforeCollapse: Int = 4,
+)
+
+@JsonClass(generateAdapter = true)
+data class StressModuleConfig(
+    val moduleId: String = "stress",
+    val enabledByDefault: Boolean = true,
+    val baseMaxStress: Int = 10,
+    val shakenThreshold: Int = 6,
+    val breakThreshold: Int = 10,
+    val shortRestStressRelief: Int = 2,
+    val longRestStressRelief: Int = 5,
+)
+
+@JsonClass(generateAdapter = true)
+data class ConditionDef(
+    val id: String,
+    val name: String,
+    val checkPenalty: Int = 0,
+    val disadvantageOnChecks: Boolean = false,
+)
+
+enum class RuleModuleFlag(val id: String, val labelPtBr: String, val descriptionPtBr: String) {
+    CLASSIC_D20(
+        id = "classic_d20",
+        labelPtBr = "Núcleo d20 Clássico",
+        descriptionPtBr = "Atributos, perícias, PV, defesa, iniciativa e carga.",
+    ),
+    WOUNDS(
+        id = "wounds",
+        labelPtBr = "Ferimentos Graves",
+        descriptionPtBr = "Golpes fortes causam lesões persistentes que penalizam testes até tratamento.",
+    ),
+    STRESS(
+        id = "stress",
+        labelPtBr = "Estresse e Ruptura",
+        descriptionPtBr = "Medo, horrores e exaustão acumulam estresse com risco de Abalo ou Colapso.",
+    ),
+}
+
+===== END FILE: app/src/main/java/com/example/domain/rules/RulesetModels.kt =====
